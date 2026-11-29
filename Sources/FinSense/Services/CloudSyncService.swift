@@ -380,7 +380,9 @@ public final class CloudSyncService: ObservableObject {
 
         var totalMutationsTarget = outboxQueue.count
         var totalMutationsProcessed = 0
-        var remainingBatches = 50
+        var currentBatchSize = 250
+        var consecutiveShrinkRetries = 0
+        var remainingBatches = max(120, (outboxQueue.count / 50) + 20)
         var hasEnqueuedAutoSeed = false
 
         while remainingBatches > 0 {
@@ -394,7 +396,7 @@ public final class CloudSyncService: ObservableObject {
                 effectiveSinceRevision = Int64(lastServerRevision)
             }
 
-            let batchToSend = Array(outboxQueue.prefix(250))
+            let batchToSend = Array(outboxQueue.prefix(currentBatchSize))
             let currentBatchCount = batchToSend.count
 
             await MainActor.run {
@@ -475,6 +477,7 @@ public final class CloudSyncService: ObservableObject {
                 }
 
                 lastServerRevision = Int(response.latestRevision)
+                consecutiveShrinkRetries = 0
 
                 if outboxQueue.isEmpty {
                     break
@@ -486,6 +489,18 @@ public final class CloudSyncService: ObservableObject {
                     break
                 }
             } catch {
+                let nsErr = error as NSError
+                let isBatchReducible = currentBatchCount > 50 && consecutiveShrinkRetries < 3 && (
+                    (error as? URLError)?.code == .timedOut ||
+                    (error as? URLError)?.code == .networkConnectionLost ||
+                    nsErr.code == 413 || nsErr.code == 502 || nsErr.code == 503 || nsErr.code == 504
+                )
+                if isBatchReducible {
+                    currentBatchSize = max(50, currentBatchSize / 2)
+                    consecutiveShrinkRetries += 1
+                    continue
+                }
+
                 let msg = error.localizedDescription
                 await MainActor.run {
                     self.syncStatus = .outOfSync(pendingCount: self.outboxQueue.count, reason: msg.isEmpty ? "Servidor indisponível" : msg)

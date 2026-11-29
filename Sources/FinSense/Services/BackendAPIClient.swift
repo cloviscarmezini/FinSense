@@ -1,33 +1,72 @@
 // Sources/FinSense/Services/BackendAPIClient.swift
 import Foundation
+import zlib
 
 public final class BackendAPIClient {
     public static let shared = BackendAPIClient()
     private let session: URLSession
+    private let stateLock = NSLock()
+    private var lastSuccessfulContactAt: Date = .distantPast
 
     private init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 25.0
-        config.timeoutIntervalForResource = 60.0
+        config.timeoutIntervalForRequest = 60.0
+        config.timeoutIntervalForResource = 180.0
         config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 4
         self.session = URLSession(configuration: config)
+    }
+
+    private func markSuccessfulContact() {
+        stateLock.lock()
+        lastSuccessfulContactAt = Date()
+        stateLock.unlock()
+    }
+
+    private func shouldWarmUp(baseURL: String) -> Bool {
+        if baseURL.contains("localhost") || baseURL.contains("127.0.0.1") {
+            return false
+        }
+        stateLock.lock()
+        let elapsed = Date().timeIntervalSince(lastSuccessfulContactAt)
+        stateLock.unlock()
+        return elapsed > 240.0
+    }
+
+    /// Lightweight cold-start wake-up ping for serverless backends (e.g. Cloud Run) before heavy uploads.
+    public func warmUpIfNeeded(baseURL: String) async {
+        guard shouldWarmUp(baseURL: baseURL),
+              let url = URL(string: "\(baseURL)/health") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 20.0
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let (_, httpRes) = try? await executeDataWithRetry(for: req, maxRetries: 1),
+           (200...299).contains(httpRes.statusCode) {
+            markSuccessfulContact()
+        }
     }
 
     // MARK: - Autenticação
     public func login(baseURL: String, email: String, password: String) async throws -> AuthResponse {
+        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/auth/login") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 30.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["email": email, "password": password])
 
-        return try await sendRequest(req)
+        return try await sendRequest(req, maxRetries: 2)
     }
 
     public func register(baseURL: String, fullName: String, email: String, password: String) async throws -> AuthResponse {
+        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/auth/register") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 30.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "full_name": fullName,
@@ -35,26 +74,30 @@ public final class BackendAPIClient {
             "password": password
         ])
 
-        return try await sendRequest(req)
+        return try await sendRequest(req, maxRetries: 2)
     }
 
     public func refreshTokens(baseURL: String, refreshToken: String) async throws -> AuthResponse {
         guard let url = URL(string: "\(baseURL)/auth/refresh") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 30.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["refresh_token": refreshToken])
 
-        return try await sendRequest(req)
+        return try await sendRequest(req, maxRetries: 2)
     }
 
     // MARK: - Core Two-Way Sync
     public func pushPull(baseURL: String, requestPayload: SyncPushPullRequest) async throws -> SyncPushPullResponse {
+        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/sync/push-pull") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 60.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
 
         if let token = await AuthService.shared.accessToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -62,16 +105,22 @@ public final class BackendAPIClient {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        req.httpBody = try encoder.encode(requestPayload)
+        let rawBody = try encoder.encode(requestPayload)
+        if rawBody.count > 2048, let compressed = Self.gzipCompress(rawBody), compressed.count < rawBody.count {
+            req.httpBody = compressed
+            req.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
+        } else {
+            req.httpBody = rawBody
+        }
 
         do {
-            return try await sendRequest(req)
+            return try await sendRequest(req, maxRetries: 3)
         } catch let error as URLError where error.code == .userAuthenticationRequired {
             // Tentativa de renovação transparente
             let renewed = await AuthService.shared.renewTokens(baseURL: baseURL)
             if renewed, let newToken = await AuthService.shared.accessToken {
                 req.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
-                return try await sendRequest(req)
+                return try await sendRequest(req, maxRetries: 2)
             } else {
                 throw error
             }
@@ -95,20 +144,17 @@ public final class BackendAPIClient {
         func perform(_ token: String?) async throws -> (Data, HTTPURLResponse) {
             var req = URLRequest(url: url)
             req.httpMethod = "GET"
-            req.timeoutInterval = 8.0
+            req.timeoutInterval = 18.0
             req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
             if let ifNoneMatch, !ifNoneMatch.isEmpty {
                 req.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match")
             }
             if let token {
                 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
-            let (data, response) = try await session.data(for: req)
-            guard let httpRes = response as? HTTPURLResponse else {
-                throw URLError(.badServerResponse)
-            }
-            return (data, httpRes)
+            return try await executeDataWithRetry(for: req, maxRetries: 1)
         }
 
         let initialToken = await AuthService.shared.accessToken
@@ -124,12 +170,14 @@ public final class BackendAPIClient {
 
         let responseETag = httpRes.value(forHTTPHeaderField: "ETag") ?? ifNoneMatch
         if httpRes.statusCode == 304 {
+            markSuccessfulContact()
             return CloudSyncStatusCheckResult(status: nil, etag: responseETag, notModified: true)
         }
         guard (200...299).contains(httpRes.statusCode) else {
             throw URLError(httpRes.statusCode == 401 ? .userAuthenticationRequired : .badServerResponse)
         }
 
+        markSuccessfulContact()
         let decoded = try JSONDecoder().decode(CloudSyncStatusResponseDTO.self, from: data)
         return CloudSyncStatusCheckResult(status: decoded, etag: responseETag, notModified: false)
     }
@@ -205,11 +253,8 @@ public final class BackendAPIClient {
         return decoder
     }
 
-    private func sendRequest<T: Decodable>(_ req: URLRequest) async throws -> T {
-        let (data, response) = try await session.data(for: req)
-        guard let httpRes = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+    private func sendRequest<T: Decodable>(_ req: URLRequest, maxRetries: Int = 2) async throws -> T {
+        let (data, httpRes) = try await executeDataWithRetry(for: req, maxRetries: maxRetries)
 
         if httpRes.statusCode == 401 {
             throw URLError(.userAuthenticationRequired)
@@ -225,7 +270,86 @@ public final class BackendAPIClient {
             throw URLError(.init(rawValue: httpRes.statusCode))
         }
 
+        markSuccessfulContact()
         let decoder = Self.makeFlexibleDateDecoder()
         return try decoder.decode(T.self, from: data)
+    }
+
+    private func executeDataWithRetry(for request: URLRequest, maxRetries: Int) async throws -> (Data, HTTPURLResponse) {
+        let isRunningTests = NSClassFromString("XCTestCase") != nil
+        let effectiveRetries = isRunningTests ? min(maxRetries, 1) : maxRetries
+        var lastError: Error = URLError(.unknown)
+
+        for attempt in 0...effectiveRetries {
+            if attempt > 0 {
+                let baseDelay: Double = isRunningTests ? 0.05 : pow(2.0, Double(attempt - 1)) * 1.0
+                let jitter: Double = isRunningTests ? 0.0 : Double.random(in: 0.0...0.4)
+                try await Task.sleep(nanoseconds: UInt64((baseDelay + jitter) * 1_000_000_000))
+            }
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let httpRes = response as? HTTPURLResponse else {
+                    throw URLError(.badServerResponse)
+                }
+                if Self.isTransientHTTPStatus(httpRes.statusCode), attempt < effectiveRetries {
+                    lastError = URLError(.badServerResponse)
+                    continue
+                }
+                return (data, httpRes)
+            } catch let urlErr as URLError where Self.isTransientURLError(urlErr.code) && attempt < effectiveRetries {
+                lastError = urlErr
+                continue
+            } catch {
+                throw error
+            }
+        }
+        throw lastError
+    }
+
+    private static func isTransientHTTPStatus(_ code: Int) -> Bool {
+        code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+    }
+
+    private static func isTransientURLError(_ code: URLError.Code) -> Bool {
+        switch code {
+        case .timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func gzipCompress(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return nil }
+        var stream = z_stream()
+        let initStatus = deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        guard initStatus == Z_OK else { return nil }
+        defer { deflateEnd(&stream) }
+
+        var output = Data(capacity: data.count / 2)
+        let chunkSize = 16384
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+
+        return data.withUnsafeBytes { rawPtr -> Data? in
+            guard let baseAddr = rawPtr.bindMemory(to: Bytef.self).baseAddress else { return nil }
+            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: baseAddr)
+            stream.avail_in = uInt(data.count)
+
+            repeat {
+                let status: Int32 = buffer.withUnsafeMutableBufferPointer { bufPtr in
+                    stream.next_out = bufPtr.baseAddress
+                    stream.avail_out = uInt(chunkSize)
+                    return deflate(&stream, Z_FINISH)
+                }
+                if status == Z_STREAM_ERROR { return nil }
+                let have = chunkSize - Int(stream.avail_out)
+                if have > 0 {
+                    output.append(buffer, count: have)
+                }
+            } while stream.avail_out == 0
+
+            return output
+        }
     }
 }
