@@ -22,12 +22,12 @@ else
 fi
 
 # 4. Criar pasta de saída
+rm -rf dist
 mkdir -p dist
-rm -rf dist/*
 
-# 5. Gerar arquivo ZIP preservando permissões e atributos macOS
+# 5. Gerar arquivo ZIP preservando permissões macOS
 echo "🗜️ Gerando dist/FinSense.zip..."
-ditto -c -k --keepParent FinSense.app dist/FinSense.zip
+ditto --norsrc -c -k --keepParent FinSense.app dist/FinSense.zip
 
 # 6. Gerar instalador DMG (imagem de disco amigável com atalho para /Applications)
 echo "💿 Gerando dist/FinSense.dmg..."
