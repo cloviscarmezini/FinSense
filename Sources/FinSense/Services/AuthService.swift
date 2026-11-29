@@ -23,11 +23,7 @@ public final class AuthService: ObservableObject {
     private var autoRenewalCancellable: AnyCancellable?
 
     public var currentBaseURL: String {
-        if let envBaseURL = ProcessInfo.processInfo.environment["API_BASE_URL"],
-           !envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return UserDefaults.standard.string(forKey: "cloud_sync_base_url") ?? AppConfiguration.shared.apiBaseURL
+        AppConfiguration.shared.apiBaseURL
     }
 
     private init() {
@@ -77,9 +73,6 @@ public final class AuthService: ObservableObject {
         authErrorMessage = nil
         defer { isLoading = false }
 
-        // Store preferred baseURL
-        UserDefaults.standard.set(baseURL, forKey: "cloud_sync_base_url")
-
         do {
             let res = try await BackendAPIClient.shared.login(baseURL: baseURL, email: email, password: password)
             saveSession(res)
@@ -94,8 +87,6 @@ public final class AuthService: ObservableObject {
         isLoading = true
         authErrorMessage = nil
         defer { isLoading = false }
-
-        UserDefaults.standard.set(baseURL, forKey: "cloud_sync_base_url")
 
         do {
             let res = try await BackendAPIClient.shared.register(baseURL: baseURL, fullName: fullName, email: email, password: password)

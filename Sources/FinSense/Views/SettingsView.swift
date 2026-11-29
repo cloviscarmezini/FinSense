@@ -105,12 +105,17 @@ public struct CloudSyncSettingsCardView: View {
                         Text("URL da API:")
                             .font(.caption.bold())
                             .frame(width: 80, alignment: .leading)
-                        TextField("URL da API Backend", text: Binding(
-                            get: { sync.baseURLString },
-                            set: { sync.baseURLString = $0 }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
+                        Text(sync.baseURLString)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Text(AppConfiguration.shared.appEnvironment.uppercased())
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 12) {

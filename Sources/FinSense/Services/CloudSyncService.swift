@@ -43,10 +43,8 @@ public final class CloudSyncService: ObservableObject {
             }
         }
     }
-    @AppStorage("cloud_sync_base_url") public var baseURLString: String = AppConfiguration.shared.apiBaseURL {
-        didSet {
-            lastStatusETag = nil
-        }
+    public var baseURLString: String {
+        AppConfiguration.shared.apiBaseURL
     }
     @AppStorage("cloud_sync_client_id") public var clientId: String = UUID().uuidString
     @AppStorage("cloud_sync_last_revision") public var lastServerRevision: Int = 0 {
@@ -79,10 +77,6 @@ public final class CloudSyncService: ObservableObject {
     public init(store: FinancialDataStore) {
         self.store = store
         self.outboxFileURL = store.storageDirectory.appendingPathComponent("sync_outbox_queue.json")
-        if let envBaseURL = ProcessInfo.processInfo.environment["API_BASE_URL"],
-           !envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.baseURLString = envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
         loadOutboxQueue()
         startNetworkMonitoring()
         startAuthMonitoring()
