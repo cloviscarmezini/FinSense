@@ -135,6 +135,16 @@ public struct AnalyticsChartsView: View {
         }
     }
 
+    private func resetNarrowingFilters() {
+        withAnimation(.snappy(duration: 0.18)) {
+            filter.selectedCategoryIds.removeAll()
+            filter.selectedAccountIds.removeAll()
+            filter.selectedCreditCardIds.removeAll()
+            filter.ignoreReimbursables = false
+            filter.paidOnly = false
+        }
+    }
+
     // MARK: - Global Filter Bar
 
     private var globalFilterBar: some View {
@@ -496,15 +506,28 @@ public struct AnalyticsChartsView: View {
     ) -> some View {
         switch activeTab {
         case .cashFlow:
-            Text("Aba Fluxo & Eficiência em construção...")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 220)
-                .bentoCard(padding: 20)
+            AnalyticsCashFlowTabView(
+                store: store,
+                filter: $filter,
+                range: range,
+                currentTxs: currentTxs,
+                comparisonTxs: comparisonTxs,
+                onSelectDrillDown: { payload in
+                    withAnimation(.snappy(duration: 0.2)) { drillDownPayload = payload }
+                },
+                onClearFilters: resetNarrowingFilters
+            )
         case .categories:
-            Text("Aba Categorias & Comportamento em construção...")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 220)
-                .bentoCard(padding: 20)
+            AnalyticsCategoriesTabView(
+                store: store,
+                filter: $filter,
+                range: range,
+                currentTxs: currentTxs,
+                onSelectDrillDown: { payload in
+                    withAnimation(.snappy(duration: 0.2)) { drillDownPayload = payload }
+                },
+                onClearFilters: resetNarrowingFilters
+            )
         case .creditCards:
             Text("Aba Cartões & Futuro em construção...")
                 .foregroundStyle(.secondary)

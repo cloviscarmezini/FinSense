@@ -99,6 +99,22 @@ public struct AnalyticsDrillDownPayload: Identifiable {
     public let transactions: [FinancialTransaction]
     public let totalAmountBRL: Double
     public let averageTicketBRL: Double
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String,
+        transactions: [FinancialTransaction],
+        totalAmountBRL: Double,
+        averageTicketBRL: Double? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.transactions = transactions.sorted { $0.date > $1.date }
+        self.totalAmountBRL = totalAmountBRL
+        self.averageTicketBRL = averageTicketBRL ?? (transactions.isEmpty ? 0.0 : totalAmountBRL / Double(transactions.count))
+    }
 }
 
 public struct WaterfallStep: Identifiable {
