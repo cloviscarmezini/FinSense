@@ -260,7 +260,7 @@ public struct MainContentView: View {
                 case .dashboard:
                     DashboardView(store: store, llmService: llmService)
                 case .analytics:
-                    AnalyticsChartsView(store: store)
+                    AnalyticsChartsView(store: store, llmService: llmService)
                 case .transactions:
                     TransactionsView(store: store, llmService: llmService)
                 case .netWorth:

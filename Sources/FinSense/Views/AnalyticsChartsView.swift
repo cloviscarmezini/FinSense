@@ -5,6 +5,7 @@ import Charts
 
 public struct AnalyticsChartsView: View {
     @ObservedObject public var store: FinancialDataStore
+    public var llmService: LocalLLMService?
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var filter = AnalyticsFilterState()
@@ -14,8 +15,9 @@ public struct AnalyticsChartsView: View {
     @State private var showCategoryFilterPopover: Bool = false
     @State private var showSourceFilterPopover: Bool = false
 
-    public init(store: FinancialDataStore) {
+    public init(store: FinancialDataStore, llmService: LocalLLMService? = nil) {
         self.store = store
+        self.llmService = llmService
     }
 
     public var body: some View {
@@ -125,12 +127,27 @@ public struct AnalyticsChartsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Right Drill-Down Inspector Slot (added cleanly in Commit 5)
+            // Right Drill-Down Inspector
             if let payload = drillDownPayload {
-                AnalyticsDrillDownPlaceholderInspector(
+                AnalyticsDrillDownInspectorView(
+                    store: store,
                     payload: payload,
-                    onClose: { withAnimation(.snappy(duration: 0.2)) { drillDownPayload = nil } }
+                    onEditTransaction: { tx in
+                        editingTransaction = tx
+                    },
+                    onClose: {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            drillDownPayload = nil
+                        }
+                    }
                 )
+            }
+        }
+        .sheet(item: $editingTransaction) { tx in
+            if let llmService {
+                TransactionEditorSheet(store: store, llmService: llmService, initialType: tx.type, existingTransaction: tx)
+            } else {
+                TransactionEditorSheet(store: store, llmService: LocalLLMService(), initialType: tx.type, existingTransaction: tx)
             }
         }
     }
@@ -558,30 +575,5 @@ public struct AnalyticsChartsView: View {
                 }
             )
         }
-    }
-}
-
-private struct AnalyticsDrillDownPlaceholderInspector: View {
-    let payload: AnalyticsDrillDownPayload
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(payload.title)
-                    .font(.headline)
-                Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                }
-                .buttonStyle(.plain)
-            }
-            Text("\(payload.transactions.count) transações • \(BRLFormatters.currency(payload.totalAmountBRL))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(16)
-        .frame(width: 340)
     }
 }
