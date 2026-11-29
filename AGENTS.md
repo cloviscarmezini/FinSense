@@ -175,8 +175,11 @@ FinSense (macOS App)
   - Card Hero à esquerda (~42%) destacando *Saldo Previsto*, **`ProjectedBalanceSparklineView`** (em ambos os modos **Mensal** dia a dia e **Anual** variação mês a mês) com escala dinâmica ajustada ao intervalo real `[minY, maxY]` com `10%` de margem, cruzamento linear exato em `y = 0`, preenchimento bicolor (esmeralda acima de zero, coral abaixo de zero), eixos totalmente ocultos e tooltip interativo apenas no hover, além de pílula clicável do Vale Intramês (levando à Linha de Corte em Transações), pareado à grade Bento assimétrica de 5 KPIs à direita (~58%).
   - **Gráfico de Despesas por Categoria (`ExpensesByCategoryCardView`):** Rosca de traço fino (`innerRadius: .ratio(0.74)`) com total centralizado no anel e agrupamento estrito em **Top 5 categorias + 6ª fatia `"Outros"`** em Cinza Ardósia Claro (`#94A3B8`) para alto contraste (com popover expansível ao clicar para visualizar todas as categorias restantes sem barras de rolagem).
   - **Fluxo de Caixa Mensal (`MonthlyCashFlowChartView`) & Compromissos (`DebtCommitmentsDonutChartView`):** Rótulos dos eixos X e Y em cinza neutro (`Color.white.opacity(0.55)`), linha e pontos `Saldo Final` em Ciano Luminoso (`#38BDF8`, `2.5pt`), e sub-cards de compromissos separados (`10pt`) em superfície neutra `#18181B` com cor temática restrita ao ícone e à barra de progresso.
-- **Central de Gráficos & Analytics (`AnalyticsChartsView.swift`, Sidebar `.analytics`):**
-  - Tela dedicada read-only com filtros dinâmicos em tempo real (Horizonte `Mês`/`6 Meses`/`Ano`/`12 Meses`, Fluxo `Todos`/`Despesas`/`Receitas`, Categoria, Conta ou Cartão, e Status `Efetivados`/`Pendentes`) que reploteiam 6 visualizações variadas: Evolução Mensal (alternável entre Barras + Curva Ciano e Área Líquida), Curva Acumulada Diária Bicolor (com hover), Ranking/Rosca por Categorias, Mix por Conta & Cartão, Estrutura Financeira (Recorrentes/Fixas, Parcelamentos, Avulsas, Contratos) e Cadência por Dia da Semana + Balanço Patrimonial.
+- **Central de Gráficos & Analytics Multidimensional (`AnalyticsChartsView.swift`, `MultidimensionalAnalyticsEngine.swift`, Sidebar `.analytics`):**
+  - Central investigativa estritamente *read-only* respeitando Competência vs. Caixa, exclusão de contagem dupla e parcela pessoal de reembolsáveis.
+  - **Barra Global de Filtros:** Presets de período (`Este Mês`, `3M`, `6M`, `YTD`, `12M`, `Tudo`, `Personalizado` com `DatePicker`s), Comparação Temporal (`Desligado`, `Período Anterior`, `Mesmo Período Ano Anterior`), alternância de Regime (`Competência` vs. `Caixa`), multi-seleção por Categorias e Contas/Cartões, além de filtros de ruído (`Ignorar Amortizações Extraordinárias`, `Ignorar Reembolsáveis`, `Somente Efetivados`).
+  - **5 Lentes Analíticas:** *Fluxo & Eficiência* (Waterfall da Renda, Taxa de Poupança vs. meta, Ritmo Diário de Gasto), *Categorias & Consumo* (Tendência Top 5 + Outros, Orçado vs. Realizado, Heatmap Calendário 7 linhas, Pareto Top 10 Estabelecimentos), *Cartões & Futuro* (Cascata de Parcelamentos 12 meses + Mês de Maior Alívio, Histórico de Faturas e Uso de Limite, À Vista vs. Parcelado), *Dívidas & Juros* (Juros vs. Principal Amortizado, Curvas de Desalavancagem 24 meses, Evolução de DTI com bandas `<30%`/`30–40%`/`>40%`) e *Patrimônio & Renda* (Ativos/Passivos/Net Worth, Composição de Renda, Liquidez vs. Imobilizado).
+  - **Inspector de Drill-Down (`AnalyticsDrillDownInspectorView.swift`):** Painel lateral interativo (com fechamento via `Esc`, resumo Total/Qtd/Ticket Médio, ordenação e botão *Editar* abrindo `TransactionEditorSheet`) acionado ao clicar em barras, pontos ou células dos gráficos, além de tooltips de hover em todas as visualizações.
 - **Cockpits de Contratos & Transações:**
   - `LoansAndFinancingsView` e `DebtsView` utilizam cockpits com destaque de Saldo Presente para Quitação Hoje (PV), barra segmentada com indicador de projeção e *progressive disclosure* (`Detalhes Técnicos & Memória` em popover).
   - `TransactionsView` exibe divisor horizontal fino coral com pílula para a Linha de Corte, faixa lateral sutil na zona de déficit e botões contextuais de linha revelados apenas no `onHover` em slot fixo sem deslocar colunas de valor.
@@ -194,7 +197,11 @@ FinSense (macOS App)
 | Design System FinSense 2.0 | `Sources/FinSense/Views/SharedComponents.swift` | Tokens `FinSenseTheme`, modificador `.bentoCard`, estilos de botão e cards KPI |
 | Extrato Desktop | `Sources/FinSense/Views/TransactionsView.swift` | Listagem mensal, filtros nativos, divisor de corte e ações no hover |
 | Dashboard Desktop | `Sources/FinSense/Views/DashboardView.swift` | Visão Bento executiva com card Hero, 5 KPIs e rosca Top 5 + Outros |
-| Gráficos & Analytics | `Sources/FinSense/Views/AnalyticsChartsView.swift` | Tela dedicada multidimensional com filtros interativos e 6 visualizações |
+| Motor Analytics Multidimensional | `Sources/FinSense/Services/MultidimensionalAnalyticsEngine.swift` | Agregação read-only, filtros globais, deltas comparativos, cascata e drill-down |
+| Gráficos & Analytics | `Sources/FinSense/Views/AnalyticsChartsView.swift` | Central multidimensional com barra global de filtros, KPIs, síntese e 5 lentes |
+| Lentes Fluxo & Categorias | `Sources/FinSense/Views/AnalyticsCashFlowAndCategoriesViews.swift` | Waterfall, Taxa de Poupança, Ritmo Diário, Tendência, Heatmap e Pareto |
+| Lentes Cartões, Dívidas & NW | `Sources/FinSense/Views/AnalyticsCardsDebtsNetWorthViews.swift` | Cascata 12M, Juros vs. Principal, Desalavancagem 24M, DTI e Patrimônio |
+| Inspector de Drill-Down | `Sources/FinSense/Views/AnalyticsDrillDownInspectorView.swift` | Painel lateral interativo com transações do ponto clicado e atalho de edição |
 | Motor de Cartões | `Sources/FinSense/Services/CreditCardEngine.swift` | Distribuição de compras por fatura, melhor dia e parcelamento |
 
 ---
@@ -219,4 +226,7 @@ swift test --filter CloudSyncAndAuthTests
 
 # Rodar testes da Evolução FinSense (Quick-Add, Regras, Net Worth, FIRE, Reembolsos, Multimoeda)
 swift test --filter EvolutionFeaturesTests
+
+# Rodar testes do Motor Analytics Multidimensional
+swift test --filter MultidimensionalAnalyticsTests
 ```
