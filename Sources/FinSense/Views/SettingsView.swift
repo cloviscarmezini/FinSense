@@ -662,7 +662,7 @@ public struct GeneralSettingsSectionView: View {
         .sheet(isPresented: $showAuthSheet) {
             AuthFormSheetView(
                 mode: $authMode,
-                baseURL: store.cloudSyncService?.baseURLString ?? "http://localhost:8080/api/v1"
+                baseURL: store.cloudSyncService?.baseURLString ?? AppConfiguration.shared.apiBaseURL
             )
         }
     }

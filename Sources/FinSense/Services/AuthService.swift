@@ -23,7 +23,11 @@ public final class AuthService: ObservableObject {
     private var autoRenewalCancellable: AnyCancellable?
 
     public var currentBaseURL: String {
-        UserDefaults.standard.string(forKey: "cloud_sync_base_url") ?? "http://localhost:8080/api/v1"
+        if let envBaseURL = ProcessInfo.processInfo.environment["API_BASE_URL"],
+           !envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return UserDefaults.standard.string(forKey: "cloud_sync_base_url") ?? AppConfiguration.shared.apiBaseURL
     }
 
     private init() {

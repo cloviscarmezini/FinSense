@@ -43,7 +43,7 @@ public final class CloudSyncService: ObservableObject {
             }
         }
     }
-    @AppStorage("cloud_sync_base_url") public var baseURLString: String = "http://localhost:8080/api/v1" {
+    @AppStorage("cloud_sync_base_url") public var baseURLString: String = AppConfiguration.shared.apiBaseURL {
         didSet {
             lastStatusETag = nil
         }
@@ -79,6 +79,10 @@ public final class CloudSyncService: ObservableObject {
     public init(store: FinancialDataStore) {
         self.store = store
         self.outboxFileURL = store.storageDirectory.appendingPathComponent("sync_outbox_queue.json")
+        if let envBaseURL = ProcessInfo.processInfo.environment["API_BASE_URL"],
+           !envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.baseURLString = envBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         loadOutboxQueue()
         startNetworkMonitoring()
         startAuthMonitoring()
