@@ -529,20 +529,34 @@ public struct AnalyticsChartsView: View {
                 onClearFilters: resetNarrowingFilters
             )
         case .creditCards:
-            Text("Aba Cartões & Futuro em construção...")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 220)
-                .bentoCard(padding: 20)
+            AnalyticsCreditCardsTabView(
+                store: store,
+                filter: filter,
+                range: range,
+                onSelectDrillDown: { payload in
+                    withAnimation(.snappy(duration: 0.2)) { drillDownPayload = payload }
+                }
+            )
         case .debts:
-            Text("Aba Dívidas & Juros em construção...")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 220)
-                .bentoCard(padding: 20)
+            AnalyticsDebtsTabView(
+                store: store,
+                filter: filter,
+                range: range,
+                currentTxs: currentTxs,
+                onSelectDrillDown: { payload in
+                    withAnimation(.snappy(duration: 0.2)) { drillDownPayload = payload }
+                }
+            )
         case .netWorth:
-            Text("Aba Patrimônio & Renda em construção...")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 220)
-                .bentoCard(padding: 20)
+            AnalyticsNetWorthTabView(
+                store: store,
+                filter: filter,
+                range: range,
+                currentTxs: currentTxs,
+                onSelectDrillDown: { payload in
+                    withAnimation(.snappy(duration: 0.2)) { drillDownPayload = payload }
+                }
+            )
         }
     }
 }
