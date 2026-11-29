@@ -1,12 +1,40 @@
 // Sources/FinSense/Services/BackendAPIClient.swift
+import CryptoKit
 import Foundation
 import zlib
+
+public struct PresignedUploadResponseDTO: Codable {
+    public let assetId: UUID
+    public let storageKey: String
+    public let uploadUrl: String
+    public let expiresInSeconds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case assetId = "asset_id"
+        case storageKey = "storage_key"
+        case uploadUrl = "upload_url"
+        case expiresInSeconds = "expires_in_seconds"
+    }
+}
+
+public struct AssetDownloadURLResponseDTO: Codable {
+    public let assetId: UUID
+    public let downloadUrl: String
+    public let expiresInSeconds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case assetId = "asset_id"
+        case downloadUrl = "download_url"
+        case expiresInSeconds = "expires_in_seconds"
+    }
+}
 
 public final class BackendAPIClient {
     public static let shared = BackendAPIClient()
     private let session: URLSession
     private let stateLock = NSLock()
     private var lastSuccessfulContactAt: Date = .distantPast
+    private var lastWarmUpAttemptAt: Date = .distantPast
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -27,22 +55,28 @@ public final class BackendAPIClient {
         if baseURL.contains("localhost") || baseURL.contains("127.0.0.1") {
             return false
         }
+        let now = Date()
         stateLock.lock()
-        let elapsed = Date().timeIntervalSince(lastSuccessfulContactAt)
+        let sinceContact = now.timeIntervalSince(lastSuccessfulContactAt)
+        let sinceWarmUp = now.timeIntervalSince(lastWarmUpAttemptAt)
+        let should = sinceContact > 240.0 && sinceWarmUp > 240.0
+        if should {
+            lastWarmUpAttemptAt = now
+        }
         stateLock.unlock()
-        return elapsed > 240.0
+        return should
     }
 
-    /// Lightweight cold-start wake-up ping for serverless backends (e.g. Cloud Run) before heavy uploads.
+    /// Lightweight one-shot cold-start wake-up ping for serverless backends before large uploads.
     public func warmUpIfNeeded(baseURL: String) async {
         guard shouldWarmUp(baseURL: baseURL),
               let url = URL(string: "\(baseURL)/health") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        req.timeoutInterval = 20.0
+        req.timeoutInterval = 6.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let (_, httpRes) = try? await executeDataWithRetry(for: req, maxRetries: 1),
+        if let (_, httpRes) = try? await executeDataWithRetry(for: req, maxRetries: 0),
            (200...299).contains(httpRes.statusCode) {
             markSuccessfulContact()
         }
@@ -50,7 +84,6 @@ public final class BackendAPIClient {
 
     // MARK: - Autenticação
     public func login(baseURL: String, email: String, password: String) async throws -> AuthResponse {
-        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/auth/login") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -62,7 +95,6 @@ public final class BackendAPIClient {
     }
 
     public func register(baseURL: String, fullName: String, email: String, password: String) async throws -> AuthResponse {
-        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/auth/register") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -90,7 +122,6 @@ public final class BackendAPIClient {
 
     // MARK: - Core Two-Way Sync
     public func pushPull(baseURL: String, requestPayload: SyncPushPullRequest) async throws -> SyncPushPullResponse {
-        await warmUpIfNeeded(baseURL: baseURL)
         guard let url = URL(string: "\(baseURL)/sync/push-pull") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -106,6 +137,9 @@ public final class BackendAPIClient {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let rawBody = try encoder.encode(requestPayload)
+        if rawBody.count > 16_384 {
+            await warmUpIfNeeded(baseURL: baseURL)
+        }
         if rawBody.count > 2048, let compressed = Self.gzipCompress(rawBody), compressed.count < rawBody.count {
             req.httpBody = compressed
             req.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
@@ -180,6 +214,118 @@ public final class BackendAPIClient {
         markSuccessfulContact()
         let decoded = try JSONDecoder().decode(CloudSyncStatusResponseDTO.self, from: data)
         return CloudSyncStatusCheckResult(status: decoded, etag: responseETag, notModified: false)
+    }
+
+    // MARK: - Asset Bucket Upload & Download
+    public func uploadAssetFile(
+        baseURL: String,
+        fileURL: URL,
+        mimeType: String = "application/octet-stream"
+    ) async throws -> UUID {
+        let data = try Data(contentsOf: fileURL)
+        let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let fileName = fileURL.lastPathComponent
+
+        guard let presignURL = URL(string: "\(baseURL)/assets/presigned-upload") else {
+            throw URLError(.badURL)
+        }
+        var presignReq = URLRequest(url: presignURL)
+        presignReq.httpMethod = "POST"
+        presignReq.timeoutInterval = 30.0
+        presignReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        presignReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token = await AuthService.shared.accessToken {
+            presignReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        presignReq.httpBody = try JSONSerialization.data(withJSONObject: [
+            "file_name": fileName,
+            "mime_type": mimeType,
+            "size_bytes": data.count
+        ])
+
+        let presigned: PresignedUploadResponseDTO
+        do {
+            presigned = try await sendRequest(presignReq, maxRetries: 2)
+        } catch let error as URLError where error.code == .userAuthenticationRequired {
+            let renewed = await AuthService.shared.renewTokens(baseURL: baseURL)
+            if renewed, let newToken = await AuthService.shared.accessToken {
+                presignReq.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
+                presigned = try await sendRequest(presignReq, maxRetries: 1)
+            } else {
+                throw error
+            }
+        }
+
+        // PUT direto ao bucket via URL pré-assinada
+        guard let uploadURL = URL(string: presigned.uploadUrl) else {
+            throw URLError(.badURL)
+        }
+        var putReq = URLRequest(url: uploadURL)
+        putReq.httpMethod = "PUT"
+        putReq.timeoutInterval = 60.0
+        putReq.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        putReq.httpBody = data
+        let (_, putRes) = try await executeDataWithRetry(for: putReq, maxRetries: 2)
+        guard (200...299).contains(putRes.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+
+        // Confirmar upload na API
+        guard let confirmURL = URL(string: "\(baseURL)/assets/confirm-upload") else {
+            throw URLError(.badURL)
+        }
+        var confirmReq = URLRequest(url: confirmURL)
+        confirmReq.httpMethod = "POST"
+        confirmReq.timeoutInterval = 30.0
+        confirmReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        confirmReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token = await AuthService.shared.accessToken {
+            confirmReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        confirmReq.httpBody = try JSONSerialization.data(withJSONObject: [
+            "asset_id": presigned.assetId.uuidString,
+            "storage_key": presigned.storageKey,
+            "sha256_hash": sha256
+        ])
+        struct ConfirmResp: Decodable { let status: String? }
+        let _: ConfirmResp = try await sendRequest(confirmReq, maxRetries: 2)
+        return presigned.assetId
+    }
+
+    public func downloadAssetFile(baseURL: String, assetId: UUID) async throws -> Data {
+        guard let url = URL(string: "\(baseURL)/assets/\(assetId.uuidString)/download-url") else {
+            throw URLError(.badURL)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 30.0
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token = await AuthService.shared.accessToken {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let resp: AssetDownloadURLResponseDTO
+        do {
+            resp = try await sendRequest(req, maxRetries: 2)
+        } catch let error as URLError where error.code == .userAuthenticationRequired {
+            let renewed = await AuthService.shared.renewTokens(baseURL: baseURL)
+            if renewed, let newToken = await AuthService.shared.accessToken {
+                req.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
+                resp = try await sendRequest(req, maxRetries: 1)
+            } else {
+                throw error
+            }
+        }
+        guard let dlURL = URL(string: resp.downloadUrl) else {
+            throw URLError(.badURL)
+        }
+        var dlReq = URLRequest(url: dlURL)
+        dlReq.httpMethod = "GET"
+        dlReq.timeoutInterval = 60.0
+        let (data, dlRes) = try await executeDataWithRetry(for: dlReq, maxRetries: 2)
+        guard (200...299).contains(dlRes.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
     }
 
     // MARK: - Reset Cloud Data

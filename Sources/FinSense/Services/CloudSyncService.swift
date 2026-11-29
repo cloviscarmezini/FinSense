@@ -73,10 +73,14 @@ public final class CloudSyncService: ObservableObject {
     private let networkMonitor = NWPathMonitor()
     private var isNetworkAvailable: Bool = true
     private weak var store: FinancialDataStore?
+    private let assetRegistryFileURL: URL
+    private var assetRegistry: [String: String] = [:]
 
     public init(store: FinancialDataStore) {
         self.store = store
         self.outboxFileURL = store.storageDirectory.appendingPathComponent("sync_outbox_queue.json")
+        self.assetRegistryFileURL = store.storageDirectory.appendingPathComponent("sync_asset_registry.json")
+        loadAssetRegistry()
         loadOutboxQueue()
         startNetworkMonitoring()
         startAuthMonitoring()
@@ -384,9 +388,16 @@ public final class CloudSyncService: ObservableObject {
         var consecutiveShrinkRetries = 0
         var remainingBatches = max(120, (outboxQueue.count / 50) + 20)
         var hasEnqueuedAutoSeed = false
+        var hasSyncedAssetsThisRun = false
 
         while remainingBatches > 0 {
             remainingBatches -= 1
+
+            if !hasSyncedAssetsThisRun {
+                hasSyncedAssetsThisRun = true
+                await syncPendingLocalAssetsIfNeeded(store: store)
+                totalMutationsTarget = max(totalMutationsTarget, outboxQueue.count)
+            }
 
             let localStoreIsEmpty = store.transactions.isEmpty && store.accounts.isEmpty && store.categories.isEmpty && store.contracts.isEmpty && store.investments.isEmpty && store.debts.isEmpty && store.sinkingFunds.isEmpty && store.whatIfScenarios.isEmpty && store.insights.isEmpty && store.monthlyReviews.isEmpty && store.reconciliationRules.isEmpty && store.assets.isEmpty && store.incomeSources.isEmpty && store.netWorthSnapshots.isEmpty && store.fireScenarios.isEmpty
             let effectiveSinceRevision: Int64
@@ -424,7 +435,9 @@ public final class CloudSyncService: ObservableObject {
 
                     let dataMap: [String: AnyCodableValue]? = {
                         guard let json = mut.payloadJSON, let rawData = json.data(using: .utf8) else { return nil }
-                        return try? JSONDecoder().decode([String: AnyCodableValue].self, from: rawData)
+                        guard var decoded = try? JSONDecoder().decode([String: AnyCodableValue].self, from: rawData) else { return nil }
+                        self.rewriteAssetReferencesInPayload(&decoded)
+                        return decoded
                     }()
 
                     return SyncMutationDTO(
@@ -463,6 +476,7 @@ public final class CloudSyncService: ObservableObject {
                 }
 
                 applyServerChanges(response, into: store)
+                await downloadMissingRemoteAssetsIfNeeded(store: store)
 
                 let serverIsEmpty = response.latestRevision == 0 && (response.serverChanges?.isEmpty ?? true) && (response.deltas?.isEmpty ?? true)
                 let hasLocalData = !store.transactions.isEmpty || !store.accounts.isEmpty || !store.categories.isEmpty || !store.contracts.isEmpty || !store.investments.isEmpty || !store.debts.isEmpty || !store.provisions.isEmpty || !store.categoryQuotas.isEmpty || !store.sinkingFunds.isEmpty || !store.whatIfScenarios.isEmpty || !store.insights.isEmpty || !store.monthlyReviews.isEmpty || !store.reconciliationRules.isEmpty || !store.assets.isEmpty || !store.incomeSources.isEmpty || !store.netWorthSnapshots.isEmpty || !store.fireScenarios.isEmpty
@@ -1128,6 +1142,179 @@ public final class CloudSyncService: ObservableObject {
         }
         self.outboxQueue = deduped.reversed()
         self.pendingMutationsCount = self.outboxQueue.count
+    }
+
+    // MARK: - Asset Bucket Sync (Upload & Download)
+    private func loadAssetRegistry() {
+        guard let data = try? Data(contentsOf: assetRegistryFileURL),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        self.assetRegistry = decoded
+    }
+
+    private func saveAssetRegistry() {
+        guard let data = try? JSONEncoder().encode(assetRegistry) else { return }
+        try? data.write(to: assetRegistryFileURL, options: [.atomic])
+    }
+
+    private static func mimeType(forPath path: String) -> String {
+        switch URL(fileURLWithPath: path).pathExtension.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "pdf": return "application/pdf"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private func ensureAssetUploaded(localPath: String) async -> String? {
+        guard !localPath.isEmpty,
+              !localPath.hasPrefix("asset://"),
+              !localPath.hasPrefix("http://"),
+              !localPath.hasPrefix("https://") else { return nil }
+
+        let fileURL = URL(fileURLWithPath: localPath)
+        let fileName = fileURL.lastPathComponent
+        if let existingRef = assetRegistry[fileName] {
+            return existingRef
+        }
+        guard FileManager.default.fileExists(atPath: localPath) else { return nil }
+
+        do {
+            let assetId = try await BackendAPIClient.shared.uploadAssetFile(
+                baseURL: baseURLString,
+                fileURL: fileURL,
+                mimeType: Self.mimeType(forPath: localPath)
+            )
+            let ref = "asset://\(assetId.uuidString)/\(fileName)"
+            assetRegistry[fileName] = ref
+            saveAssetRegistry()
+            return ref
+        } catch {
+            print("⚠️ [CloudSync] Falha ao enviar asset \(fileName) para o bucket: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func syncPendingLocalAssetsIfNeeded(store: FinancialDataStore) async {
+        guard NSClassFromString("XCTestCase") == nil else { return }
+
+        for account in store.accounts {
+            if let path = account.customImagePath, !path.isEmpty, !path.hasPrefix("asset://") {
+                let fileName = URL(fileURLWithPath: path).lastPathComponent
+                let wasKnown = assetRegistry[fileName] != nil
+                if await ensureAssetUploaded(localPath: path) != nil && !wasKnown {
+                    if !outboxQueue.contains(where: { $0.entityName == "bank_accounts" && $0.entityId == account.id }) {
+                        recordLocalMutation(entityName: "bank_accounts", entityId: account.id, operation: .upsert, entity: account)
+                    }
+                }
+            }
+        }
+        for card in store.creditCards {
+            if let path = card.customImagePath, !path.isEmpty, !path.hasPrefix("asset://") {
+                let fileName = URL(fileURLWithPath: path).lastPathComponent
+                let wasKnown = assetRegistry[fileName] != nil
+                if await ensureAssetUploaded(localPath: path) != nil && !wasKnown {
+                    if !outboxQueue.contains(where: { $0.entityName == "credit_cards" && $0.entityId == card.id }) {
+                        recordLocalMutation(entityName: "credit_cards", entityId: card.id, operation: .upsert, entity: card)
+                    }
+                }
+            }
+        }
+        for debt in store.debts {
+            if let path = debt.customImagePath, !path.isEmpty, !path.hasPrefix("asset://") {
+                let fileName = URL(fileURLWithPath: path).lastPathComponent
+                let wasKnown = assetRegistry[fileName] != nil
+                if await ensureAssetUploaded(localPath: path) != nil && !wasKnown {
+                    if !outboxQueue.contains(where: { $0.entityName == "debt_items" && $0.entityId == debt.id }) {
+                        recordLocalMutation(entityName: "debt_items", entityId: debt.id, operation: .upsert, entity: debt)
+                    }
+                }
+            }
+        }
+        for tx in store.transactions {
+            if let path = tx.attachmentPath, !path.isEmpty, !path.hasPrefix("asset://") {
+                let fileName = URL(fileURLWithPath: path).lastPathComponent
+                let wasKnown = assetRegistry[fileName] != nil
+                if await ensureAssetUploaded(localPath: path) != nil && !wasKnown {
+                    if !outboxQueue.contains(where: { $0.entityName == "financial_transactions" && $0.entityId == tx.id }) {
+                        recordLocalMutation(entityName: "financial_transactions", entityId: tx.id, operation: .upsert, entity: tx)
+                    }
+                }
+            }
+        }
+    }
+
+    private func rewriteAssetReferencesInPayload(_ dict: inout [String: AnyCodableValue]) {
+        for key in ["customImagePath", "custom_image_path", "attachmentPath", "attachment_path"] {
+            if let val = dict[key]?.value as? String,
+               !val.isEmpty,
+               !val.hasPrefix("asset://") {
+                let fileName = URL(fileURLWithPath: val).lastPathComponent
+                if let assetRef = assetRegistry[fileName] {
+                    dict[key] = .string(assetRef)
+                }
+            }
+        }
+    }
+
+    private func downloadMissingRemoteAssetsIfNeeded(store: FinancialDataStore) async {
+        guard NSClassFromString("XCTestCase") == nil else { return }
+
+        func resolveAssetRef(_ ref: String) async -> String? {
+            guard ref.hasPrefix("asset://") else { return nil }
+            let trimmed = String(ref.dropFirst("asset://".count))
+            let parts = trimmed.split(separator: "/", maxSplits: 1)
+            guard let uuidPart = parts.first, let assetId = UUID(uuidString: String(uuidPart)) else { return nil }
+            let fileName = parts.count > 1 ? String(parts[1]) : "\(assetId.uuidString).bin"
+            let destURL = store.attachmentsDirectoryURL.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: destURL.path) {
+                assetRegistry[fileName] = ref
+                return destURL.path
+            }
+            do {
+                let data = try await BackendAPIClient.shared.downloadAssetFile(baseURL: baseURLString, assetId: assetId)
+                try data.write(to: destURL, options: [.atomic])
+                assetRegistry[fileName] = ref
+                saveAssetRegistry()
+                return destURL.path
+            } catch {
+                return nil
+            }
+        }
+
+        var changed = false
+        for idx in store.accounts.indices {
+            if let ref = store.accounts[idx].customImagePath, ref.hasPrefix("asset://"),
+               let localPath = await resolveAssetRef(ref) {
+                store.accounts[idx].customImagePath = localPath
+                changed = true
+            }
+        }
+        for idx in store.creditCards.indices {
+            if let ref = store.creditCards[idx].customImagePath, ref.hasPrefix("asset://"),
+               let localPath = await resolveAssetRef(ref) {
+                store.creditCards[idx].customImagePath = localPath
+                changed = true
+            }
+        }
+        for idx in store.debts.indices {
+            if let ref = store.debts[idx].customImagePath, ref.hasPrefix("asset://"),
+               let localPath = await resolveAssetRef(ref) {
+                store.debts[idx].customImagePath = localPath
+                changed = true
+            }
+        }
+        for idx in store.transactions.indices {
+            if let ref = store.transactions[idx].attachmentPath, ref.hasPrefix("asset://"),
+               let localPath = await resolveAssetRef(ref) {
+                store.transactions[idx].attachmentPath = localPath
+                changed = true
+            }
+        }
+        if changed {
+            store.save()
+        }
     }
 
     // MARK: - Test Helpers
