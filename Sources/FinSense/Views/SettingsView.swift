@@ -676,6 +676,7 @@ public struct GeneralSettingsSectionView: View {
 
     private func exportCountLabel(for target: ExportDataTarget) -> String {
         switch target {
+        case .profiles: return "\(store.profiles.count)"
         case .transactions: return "\(store.transactions.count)"
         case .accounts: return "\(store.accounts.count)"
         case .creditCards:
@@ -810,6 +811,7 @@ public struct DatabaseImportSelectionSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTargets: Set<ExportDataTarget>
+    @State private var selectedProfileIds: Set<UUID>
     @State private var isImporting: Bool = false
     @State private var importProgress: Double = 0.0
     @State private var importProgressMessage: String = "Preparando importação..."
@@ -826,6 +828,7 @@ public struct DatabaseImportSelectionSheet: View {
         self.onCompleted = onCompleted
         let nonEmptyTargets = ExportDataTarget.allCases.filter { package.totalCount(for: $0) > 0 }
         self._selectedTargets = State(initialValue: Set(nonEmptyTargets))
+        self._selectedProfileIds = State(initialValue: Set(package.availableProfiles.map(\.id)))
     }
 
     public var body: some View {
@@ -974,6 +977,71 @@ public struct DatabaseImportSelectionSheet: View {
                 }
             }
 
+            if !package.availableProfiles.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Perfis Financeiros no Backup (\(selectedProfileIds.count)/\(package.availableProfiles.count))", systemImage: "person.2.circle.fill")
+                            .font(.subheadline.bold())
+                        Spacer()
+                        if !isImporting {
+                            Button("Todos") {
+                                selectedProfileIds = Set(package.availableProfiles.map(\.id))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button("Nenhum") {
+                                selectedProfileIds.removeAll()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(package.availableProfiles) { prof in
+                                let isChecked = selectedProfileIds.contains(prof.id)
+                                let txCount = package.transactionCount(forProfile: prof)
+                                Button {
+                                    guard !isImporting else { return }
+                                    if isChecked {
+                                        selectedProfileIds.remove(prof.id)
+                                    } else {
+                                        selectedProfileIds.insert(prof.id)
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                                            .foregroundStyle(isChecked ? Color(hex: "#10B981") : .secondary)
+                                        Image(systemName: prof.icon)
+                                            .foregroundStyle(Color(hex: prof.accentColorHex))
+                                        Text(prof.name)
+                                            .font(.caption.weight(.semibold))
+                                        Text("(\(txCount) lanç.)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .fill(isChecked ? Color(hex: "#10B981").opacity(0.10) : Color(nsColor: .controlBackgroundColor))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(isChecked ? Color(hex: "#10B981").opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isImporting)
+                            }
+                        }
+                    }
+                }
+            }
+
             if isImporting {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -1041,7 +1109,8 @@ public struct DatabaseImportSelectionSheet: View {
         Task { @MainActor in
             let result = await store.executeSelectiveDatabaseImport(
                 package: package,
-                selectedTargets: selectedTargets
+                selectedTargets: selectedTargets,
+                selectedProfileIds: package.availableProfiles.isEmpty ? nil : selectedProfileIds
             ) { progress, message in
                 self.importProgress = progress
                 self.importProgressMessage = message
@@ -1462,6 +1531,7 @@ public struct ResetFromScratchConfirmationSheet: View {
         switch target {
         case .transactions: return "\(store.transactions.count)"
         case .accounts: return "\(store.accounts.count)"
+        case .profiles: return "\(store.secondaryProfiles.count) sec."
         case .creditCards:
             return store.creditCardInvoices.isEmpty
                 ? "\(store.creditCards.count)"

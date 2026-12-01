@@ -388,4 +388,58 @@ final class ProfileWorkspacesTests: XCTestCase {
         XCTAssertEqual(dst.activeTransactions.first?.profileId, dst.secondaryProfiles[0].id)
         XCTAssertNotNil(dst.activeTransactions.first?.linkedProfileTransactionId)
     }
+
+    func testResetProfilesAndProfileFilteredSelectiveImport() throws {
+        let src = makeIsolatedStore()
+        let refDate = date(year: 2026, month: 12, day: 5)
+        let globalAcc = BankAccount(name: "Conta Casa", initialBalance: 2_000.0, profileId: src.mainProfileId)
+        src.accounts.append(globalAcc)
+        let catId = src.fallbackCategoryId(for: .expense)
+
+        let pClovis = src.createSecondaryProfile(name: "Clovis")
+        let pBrenda = src.createSecondaryProfile(name: "Brenda")
+        let wClovis = src.internalWalletAccount(for: pClovis.id)!
+        let wBrenda = src.internalWalletAccount(for: pBrenda.id)!
+
+        _ = src.createTransaction(
+            name: "Mercado Casa", amount: 200.0, date: refDate, type: .expense, isPaid: true,
+            categoryId: catId, accountId: globalAcc.id, referenceNow: refDate, profileId: src.mainProfileId
+        )
+        _ = src.createTransaction(
+            name: "Almoço Clovis", amount: 80.0, date: refDate, type: .expense, isPaid: true,
+            categoryId: catId, accountId: wClovis.id, referenceNow: refDate, profileId: pClovis.id
+        )
+        _ = src.createTransaction(
+            name: "Livro Brenda", amount: 50.0, date: refDate, type: .expense, isPaid: true,
+            categoryId: catId, accountId: wBrenda.id, referenceNow: refDate, profileId: pBrenda.id
+        )
+
+        // 1. Exporta tudo (incluindo todos os perfis)
+        let exportedJSON = try XCTUnwrap(src.exportGranularDatabaseJSON())
+
+        // 2. Importa selecionando apenas o perfil "Clovis"
+        let dst = makeIsolatedStore()
+        let pkg = try dst.prepareDatabaseImportPackage(from: exportedJSON)
+        XCTAssertEqual(pkg.availableProfiles.count, 3)
+        XCTAssertEqual(pkg.transactionCount(forProfile: pClovis), 1)
+        XCTAssertEqual(pkg.transactionCount(forProfile: pBrenda), 1)
+
+        _ = dst.executeSelectiveDatabaseImportSync(
+            package: pkg,
+            selectedTargets: Set(ExportDataTarget.allCases),
+            selectedProfileIds: [pClovis.id]
+        )
+
+        // Apenas Clovis deve ter sido importado (além do perfil principal local)
+        XCTAssertEqual(dst.secondaryProfiles.map(\.name), ["Clovis"])
+        XCTAssertEqual(dst.transactions.count, 1)
+        XCTAssertEqual(dst.transactions.first?.name, "Almoço Clovis")
+
+        // 3. Recomeçar do zero deletando apenas os perfis secundários
+        XCTAssertTrue(ResetDataTarget.allCases.contains(.profiles))
+        dst.resetSelectedData([.profiles])
+        XCTAssertTrue(dst.secondaryProfiles.isEmpty)
+        XCTAssertTrue(dst.transactions.isEmpty)
+        XCTAssertEqual(dst.activeProfileId, dst.mainProfileId)
+    }
 }

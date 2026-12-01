@@ -213,6 +213,7 @@ FinSense (macOS App)
 - **Navegação Adaptativa & UI (`FinSenseApp.swift`, `ProfileComponentsView.swift`, `SettingsView.swift`, `TransactionsView.swift`):**
   - Seletor dropdown no topo da sidebar (`ProfileSwitcherMenuView`, com atalhos `⌥⌘1`–`⌥⌘9`), pílula contextual (`ProfileContextPillView` exibindo `● Perfil: <Nome>`) nos cabeçalhos de telas quando em workspace secundário e sidebar enxuta exibindo apenas `Dashboard`, `Transações`, `Gráficos & Analytics` e `Configurações` nos perfis secundários.
   - Gestão de perfis (criar, editar ícone/cor, arquivar/reativar) disponível em **Configurações → Perfis** (`ProfilesManagementSectionView`).
+  - **Reset, Exportação e Importação Seletiva por Perfil:** `ResetDataTarget.profiles` (marcado por padrão em *Recomeçar do Zero*) remove perfis secundários e suas carteiras/lançamentos vinculados; `ExportDataTarget.profiles` garante exportação completa de todos os perfis e dados; `DatabaseImportSelectionSheet` permite escolher quais perfis importar (`selectedProfileIds`), filtrando contas, transações, provisões e cotas correspondentes.
 
 ### 2.15. Investimentos: Exibição no Consolidado vs. Contabilização nos Cálculos
 - **`InvestmentItem.showInConsolidated` vs. `includeInCalculations` (`countsInProjectedCalculations`):**

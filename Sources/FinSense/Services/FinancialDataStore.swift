@@ -140,6 +140,22 @@ public struct PreparedDatabaseImportPackage {
     public func duplicateCount(for target: ExportDataTarget) -> Int {
         analysis(for: target).duplicateCount
     }
+
+    public var availableProfiles: [FinancialProfile] {
+        (snapshot.profiles ?? []).sorted { a, b in
+            if a.isMain != b.isMain { return a.isMain }
+            return a.createdAt < b.createdAt
+        }
+    }
+
+    public func transactionCount(forProfile profile: FinancialProfile) -> Int {
+        snapshot.transactions.filter { tx in
+            if let pid = tx.profileId {
+                return pid == profile.id
+            }
+            return profile.isMain
+        }.count
+    }
 }
 
 public struct SelectiveImportExecutionResult {
@@ -946,6 +962,24 @@ public final class FinancialDataStore: ObservableObject {
                 }
             }
         }
+        if targets.contains(.profiles) {
+            let mainId = profiles.first(where: \.isMain)?.id
+            let secondaryProfilesToRemove = profiles.filter { !$0.isMain }
+            let secondaryIds = Set(secondaryProfilesToRemove.map(\.id))
+            let internalWalletIds = Set(secondaryProfilesToRemove.compactMap(\.internalAccountId))
+            profiles.removeAll { !$0.isMain }
+            accounts.removeAll { internalWalletIds.contains($0.id) || ($0.profileId.map { secondaryIds.contains($0) } ?? false) }
+            if !targets.contains(.transactions) {
+                transactions.removeAll { $0.profileId.map { secondaryIds.contains($0) } ?? false }
+            }
+            if !targets.contains(.categories) {
+                provisions.removeAll { $0.profileId.map { secondaryIds.contains($0) } ?? false }
+                categoryQuotas.removeAll { $0.profileId.map { secondaryIds.contains($0) } ?? false }
+            }
+            if let mainId {
+                activeProfileId = mainId
+            }
+        }
         if targets.contains(.creditCards) {
             let deletedCardIds = Set(creditCards.map(\.id))
             creditCards.removeAll()
@@ -1191,7 +1225,7 @@ public final class FinancialDataStore: ObservableObject {
             incomeSources: targets.contains(.incomeSources) ? incomeSources : [],
             netWorthSnapshots: targets.contains(.netWorthAndAssets) ? netWorthSnapshots : [],
             fireScenarios: targets.contains(.fireScenarios) ? fireScenarios : [],
-            profiles: (targets.contains(.accounts) || targets.contains(.transactions) || targets.contains(.provisions)) ? profiles : nil,
+            profiles: (targets.contains(.profiles) || targets.contains(.accounts) || targets.contains(.transactions) || targets.contains(.provisions)) ? profiles : nil,
             assets: targets.contains(.assets) ? collectExportableAssets() : nil,
             llmConfig: LLMConfiguration(),
             chatHistory: [],
@@ -1426,6 +1460,21 @@ public final class FinancialDataStore: ObservableObject {
         let existingQuotaKeys = Set(categoryQuotas.map { "\($0.seriesId.uuidString)|\($0.yearMonthKey)|\(Self.normalizeKey($0.name))" })
 
         var analyses: [ExportDataTarget: ImportTargetAnalysis] = [:]
+
+        // 0. Perfis Financeiros
+        let snapProfiles = snapshot.profiles ?? []
+        let existingProfileIds = Set(profiles.map(\.id))
+        let existingSecondaryProfileNames = Set(profiles.filter { !$0.isMain }.map { Self.normalizeKey($0.name) })
+        let profileDups = snapProfiles.filter { prof in
+            if prof.isMain { return existingProfileIds.contains(prof.id) || profiles.contains(where: \.isMain) }
+            return existingProfileIds.contains(prof.id) || existingSecondaryProfileNames.contains(Self.normalizeKey(prof.name))
+        }.count
+        analyses[.profiles] = ImportTargetAnalysis(
+            target: .profiles,
+            totalCount: snapProfiles.count,
+            newCount: max(0, snapProfiles.count - profileDups),
+            duplicateCount: profileDups
+        )
 
         // 1. Contas Bancárias
         let accDups = snapshot.accounts.filter {
@@ -1700,6 +1749,7 @@ public final class FinancialDataStore: ObservableObject {
     public func executeSelectiveDatabaseImport(
         package: PreparedDatabaseImportPackage,
         selectedTargets: Set<ExportDataTarget>,
+        selectedProfileIds: Set<UUID>? = nil,
         onProgress: (@MainActor (Double, String) -> Void)? = nil
     ) async -> SelectiveImportExecutionResult {
         onProgress?(0.05, "Preparando índices de validação e consistência...")
@@ -1708,6 +1758,7 @@ public final class FinancialDataStore: ObservableObject {
         let result = executeSelectiveDatabaseImportCore(
             package: package,
             selectedTargets: selectedTargets,
+            selectedProfileIds: selectedProfileIds,
             onProgress: { pct, msg in
                 onProgress?(pct, msg)
             }
@@ -1721,14 +1772,21 @@ public final class FinancialDataStore: ObservableObject {
     @discardableResult
     public func executeSelectiveDatabaseImportSync(
         package: PreparedDatabaseImportPackage,
-        selectedTargets: Set<ExportDataTarget>
+        selectedTargets: Set<ExportDataTarget>,
+        selectedProfileIds: Set<UUID>? = nil
     ) -> SelectiveImportExecutionResult {
-        executeSelectiveDatabaseImportCore(package: package, selectedTargets: selectedTargets, onProgress: nil)
+        executeSelectiveDatabaseImportCore(
+            package: package,
+            selectedTargets: selectedTargets,
+            selectedProfileIds: selectedProfileIds,
+            onProgress: nil
+        )
     }
 
     private func executeSelectiveDatabaseImportCore(
         package: PreparedDatabaseImportPackage,
         selectedTargets: Set<ExportDataTarget>,
+        selectedProfileIds: Set<UUID>? = nil,
         onProgress: ((Double, String) -> Void)?
     ) -> SelectiveImportExecutionResult {
         let snapshot = package.snapshot
@@ -1776,14 +1834,26 @@ public final class FinancialDataStore: ObservableObject {
         onProgress?(0.25, "Validando e importando contas bancárias...")
         var profileIdMap: [UUID: UUID] = [:]
         let localMainProfileId = profiles.first(where: \.isMain)?.id
+        let snapshotMainProfileId = snapshot.profiles?.first(where: \.isMain)?.id
+        func isProfileAllowed(_ rawProfileId: UUID?) -> Bool {
+            guard let selectedProfileIds else { return true }
+            if let pid = rawProfileId {
+                return selectedProfileIds.contains(pid)
+            }
+            if let snapshotMainProfileId {
+                return selectedProfileIds.contains(snapshotMainProfileId)
+            }
+            return true
+        }
         if let importedProfiles = snapshot.profiles,
-           (selectedTargets.contains(.accounts) || selectedTargets.contains(.transactions) || selectedTargets.contains(.provisions)) {
+           (selectedTargets.contains(.profiles) || selectedTargets.contains(.accounts) || selectedTargets.contains(.transactions) || selectedTargets.contains(.provisions)) {
             var existingProfileIds = Set(profiles.map(\.id))
             var existingSecondaryByName: [String: UUID] = [:]
             for prof in profiles where !prof.isMain {
                 existingSecondaryByName[Self.normalizeKey(prof.name)] = prof.id
             }
             for srcProfile in importedProfiles {
+                guard isProfileAllowed(srcProfile.id) else { continue }
                 if srcProfile.isMain, let localMain = localMainProfileId {
                     profileIdMap[srcProfile.id] = localMain
                     continue
@@ -1864,6 +1934,7 @@ public final class FinancialDataStore: ObservableObject {
 
         if selectedTargets.contains(.accounts) {
             for srcAcc in snapshot.accounts {
+                guard isProfileAllowed(srcAcc.profileId) else { continue }
                 let exactKey = "\(Self.normalizeKey(srcAcc.name))|\(srcAcc.bankPresetId ?? "")"
                 if existingAccById.contains(srcAcc.id) {
                     accountIdMap[srcAcc.id] = srcAcc.id
@@ -2191,6 +2262,7 @@ public final class FinancialDataStore: ObservableObject {
             var currentTxIds = preExistingTxIds
 
             for srcTx in snapshot.transactions {
+                guard isProfileAllowed(srcTx.profileId) else { continue }
                 let isLinkedToNewContract = srcTx.linkedContractId.map { newlyImportedContractIds.contains($0) } ?? false
                 guard shouldImportAllTransactions || isLinkedToNewContract else { continue }
 
@@ -2218,6 +2290,9 @@ public final class FinancialDataStore: ObservableObject {
                 var newTx = srcTx
                 newTx.profileId = remapProfileId(srcTx.profileId)
                 newTx.targetProfileId = remapProfileId(srcTx.targetProfileId)
+                if let targetPid = srcTx.targetProfileId, !isProfileAllowed(targetPid) {
+                    newTx.linkedProfileTransactionId = nil
+                }
                 if currentTxIds.contains(newTx.id) {
                     newTx.id = UUID()
                 }
@@ -2285,6 +2360,7 @@ public final class FinancialDataStore: ObservableObject {
             var existingProvKeys = Set(provisions.map { "\(($0.profileId ?? fallbackMainId).uuidString)|\($0.categoryId.uuidString)|\($0.yearMonthKey)" })
 
             for srcProv in (snapshot.provisions ?? []) {
+                guard isProfileAllowed(srcProv.profileId) else { continue }
                 let mappedCatId = ensureValidCategoryId(for: srcProv.categoryId, fallbackType: .expense)
                 let mappedProfileId = remapProfileId(srcProv.profileId) ?? fallbackMainId
                 let key = "\(mappedProfileId.uuidString)|\(mappedCatId.uuidString)|\(srcProv.yearMonthKey)"
@@ -2305,6 +2381,7 @@ public final class FinancialDataStore: ObservableObject {
             var existingQuotaKeys = Set(categoryQuotas.map { "\($0.seriesId.uuidString)|\($0.yearMonthKey)|\(Self.normalizeKey($0.name))" })
 
             for srcQuota in (snapshot.categoryQuotas ?? []) {
+                guard isProfileAllowed(srcQuota.profileId) else { continue }
                 let mappedCatId = ensureValidCategoryId(for: srcQuota.categoryId, fallbackType: .expense, titleHint: srcQuota.name)
                 let key = "\(srcQuota.seriesId.uuidString)|\(srcQuota.yearMonthKey)|\(Self.normalizeKey(srcQuota.name))"
                 if existingQuotaIds.contains(srcQuota.id) || existingQuotaKeys.contains(key) {

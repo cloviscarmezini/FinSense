@@ -230,6 +230,7 @@ public enum DecisionsTab: String, Codable, CaseIterable, Identifiable, Hashable,
 public enum ResetDataTarget: String, CaseIterable, Identifiable, Hashable {
     case transactions
     case accounts
+    case profiles
     case creditCards
     case categories
     case investments
@@ -251,6 +252,7 @@ public enum ResetDataTarget: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .transactions: return "Transações (Despesas e Receitas)"
         case .accounts: return "Contas Bancárias"
+        case .profiles: return "Perfis Financeiros (Workspaces)"
         case .creditCards: return "Cartões de Crédito e Faturas"
         case .categories: return "Categorias"
         case .investments: return "Investimentos"
@@ -272,6 +274,7 @@ public enum ResetDataTarget: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .transactions: return "Remove todos os lançamentos passados, atuais e futuros"
         case .accounts: return "Remove todas as contas bancárias cadastradas"
+        case .profiles: return "Remove todos os perfis secundários e carteiras internas vinculadas"
         case .creditCards: return "Remove todos os cartões, faturas e projeções vinculadas"
         case .categories: return "Remove as categorias atuais da base"
         case .investments: return "Remove todos os grupos e saldos de investimentos"
@@ -307,6 +310,7 @@ public enum ResetDataTarget: String, CaseIterable, Identifiable, Hashable {
         case .incomeSources: return "banknote.fill"
         case .fireScenarios: return "flame.fill"
         case .aiModelsAndChat: return "cpu.fill"
+        case .profiles: return "person.2.circle.fill"
         }
     }
 }
@@ -3380,6 +3384,7 @@ public struct ExportedAssetFile: Codable, Hashable, Identifiable {
 }
 
 public enum ExportDataTarget: String, CaseIterable, Identifiable, Hashable, Codable {
+    case profiles = "profiles"
     case accounts = "accounts"
     case creditCards = "creditCards"
     case categories = "categories"
@@ -3402,6 +3407,8 @@ public enum ExportDataTarget: String, CaseIterable, Identifiable, Hashable, Coda
 
     public var title: String {
         switch self {
+        case .profiles:
+            return "Perfis Financeiros (Workspaces)"
         case .transactions:
             return "Transações (Receitas e Despesas)"
         case .accounts:
@@ -3441,6 +3448,8 @@ public enum ExportDataTarget: String, CaseIterable, Identifiable, Hashable, Coda
 
     public var subtitle: String {
         switch self {
+        case .profiles:
+            return "Perfis secundários, identidades e carteiras internas"
         case .transactions:
             return "Lançamentos de receitas e despesas do extrato"
         case .accounts:
@@ -3497,6 +3506,7 @@ public enum ExportDataTarget: String, CaseIterable, Identifiable, Hashable, Coda
         case .incomeSources: return "banknote.fill"
         case .fireScenarios: return "flame.fill"
         case .assets: return "photo.on.rectangle.angled"
+        case .profiles: return "person.2.circle.fill"
         }
     }
 }
