@@ -2654,6 +2654,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable {
     public var toolCalls: [AIToolCall]?
     public var thinkingContent: String?
     public var thinkingDurationSeconds: Double?
+    public var affordabilityReport: AffordabilityReport?
+    public var affordabilityDraft: AffordabilityTransactionDraft?
 
     public init(
         id: UUID = UUID(),
@@ -2668,7 +2670,9 @@ public struct ChatMessage: Identifiable, Codable, Hashable {
         toolCallId: String? = nil,
         toolCalls: [AIToolCall]? = nil,
         thinkingContent: String? = nil,
-        thinkingDurationSeconds: Double? = nil
+        thinkingDurationSeconds: Double? = nil,
+        affordabilityReport: AffordabilityReport? = nil,
+        affordabilityDraft: AffordabilityTransactionDraft? = nil
     ) {
         self.id = id
         self.role = role
@@ -2683,6 +2687,8 @@ public struct ChatMessage: Identifiable, Codable, Hashable {
         self.toolCalls = toolCalls
         self.thinkingContent = thinkingContent
         self.thinkingDurationSeconds = thinkingDurationSeconds
+        self.affordabilityReport = affordabilityReport
+        self.affordabilityDraft = affordabilityDraft
     }
 }
 

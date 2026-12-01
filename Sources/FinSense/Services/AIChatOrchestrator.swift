@@ -14,6 +14,10 @@ public final class AIChatOrchestrator: ObservableObject {
     public var pendingSimulationTarget: PendingSimulationTarget? = nil
     /// Último alvo simulado para permitir alternância direta de ritmo ("E no Moderado?")
     public var lastSimulatedTarget: PendingSimulationTarget? = nil
+    /// Contexto pendente de slot-filling do simulador "Posso Comprar Isso?" (ex.: aguardando valor após link bloqueado)
+    public var pendingAffordabilityContext: PendingAffordabilityContext? = nil
+    /// Último relatório determinístico de viabilidade calculado, habilitando follow-ups e conversão em transação
+    public var lastAffordabilityReport: AffordabilityReport? = nil
 
     public init(registry: AIToolRegistry? = nil) {
         self.registry = registry ?? .shared
@@ -34,6 +38,8 @@ public final class AIChatOrchestrator: ObservableObject {
         registry.register(AggregateTransactionsTool(store: store))
         registry.register(GetInvestmentsSummaryTool(store: store))
         registry.register(AnalyzeDebtPayoffStrategyTool(store: store))
+        registry.register(SimulatePurchaseAffordabilityTool(store: store))
+        registry.register(ExtractProductLinkTool())
         registry.register(InternetLookupTool(store: store))
         registry.register(UnsupportedCapabilityTool(registry: registry))
     }
@@ -47,6 +53,28 @@ public final class AIChatOrchestrator: ObservableObject {
         public let followUps: [String]
         public let shouldClose: Bool
         public let engineUsed: String
+        public let affordabilityReport: AffordabilityReport?
+        public let affordabilityDraft: AffordabilityTransactionDraft?
+
+        public init(
+            responseMarkdown: String,
+            thinkingContent: String?,
+            executedSteps: [String],
+            followUps: [String],
+            shouldClose: Bool,
+            engineUsed: String,
+            affordabilityReport: AffordabilityReport? = nil,
+            affordabilityDraft: AffordabilityTransactionDraft? = nil
+        ) {
+            self.responseMarkdown = responseMarkdown
+            self.thinkingContent = thinkingContent
+            self.executedSteps = executedSteps
+            self.followUps = followUps
+            self.shouldClose = shouldClose
+            self.engineUsed = engineUsed
+            self.affordabilityReport = affordabilityReport
+            self.affordabilityDraft = affordabilityDraft
+        }
     }
 
     /// Versão completa com suporte a Thinking Mode e Streaming em tempo real
@@ -332,6 +360,21 @@ public final class AIChatOrchestrator: ObservableObject {
             if !asksAboutSimulation {
                 pendingSimulationTarget = nil
             }
+        }
+
+        // 1C. Fluxo Conversacional Multi-Turno "Posso Comprar Isso?" (Slot-Filling + Extrator de Link + AffordabilityEngine + Card de Lançamento)
+        if let affordabilityTurn = await handleAffordabilityTurnIfApplicable(
+            cleanPrompt: cleanPrompt,
+            store: store,
+            modelLabel: modelLabel,
+            backend: backend,
+            hasConfiguredAI: hasConfiguredAI,
+            isThinkingEnabled: isThinkingEnabled,
+            initialSteps: executedSteps,
+            onStepUpdate: onStepUpdate,
+            onThinkingUpdate: onThinkingUpdate
+        ) {
+            return affordabilityTurn
         }
 
         if !forceDeterministicFallbackForTesting,
@@ -1479,5 +1522,325 @@ public final class AIChatOrchestrator: ObservableObject {
         let callId = (dict["id"] as? String) ?? UUID().uuidString
 
         return AIToolCall(id: callId, name: toolName, argumentsJson: argsJson)
+    }
+
+    // MARK: - Orquestração Multi-Turno "Posso Comprar Isso?"
+
+    private func handleAffordabilityTurnIfApplicable(
+        cleanPrompt: String,
+        store: FinancialDataStore,
+        modelLabel: String,
+        backend: LocalLLMBackendKind,
+        hasConfiguredAI: Bool,
+        isThinkingEnabled: Bool,
+        initialSteps: [String],
+        onStepUpdate: ((String) -> Void)?,
+        onThinkingUpdate: ((String) -> Void)?
+    ) async -> TurnOutput? {
+        var steps = initialSteps
+        func logStep(_ msg: String) {
+            steps.append(msg)
+            onStepUpdate?(msg)
+        }
+
+        // Recupera último relatório / contexto do histórico caso a sessão tenha sido reaberta
+        let recentReport: AffordabilityReport? = lastAffordabilityReport
+            ?? store.chatHistory.reversed().compactMap(\.affordabilityReport).first
+        let activePending: PendingAffordabilityContext? = pendingAffordabilityContext ?? {
+            guard let lastTool = store.chatHistory.last(where: { $0.role == .tool && $0.toolName == AffordabilityConversationPlanner.contextToolName }),
+                  let data = lastTool.content.data(using: .utf8),
+                  let ctx = try? JSONDecoder().decode(PendingAffordabilityContext.self, from: data),
+                  ctx.stage == "awaiting_price" else {
+                return nil
+            }
+            return ctx
+        }()
+
+        let parsed = AffordabilityConversationPlanner.parseUserMessage(
+            cleanPrompt,
+            store: store,
+            hasActivePendingContext: activePending != nil,
+            hasRecentReport: recentReport != nil
+        )
+
+        if parsed.isNegativeCancel {
+            pendingAffordabilityContext = nil
+            saveAffordabilityContextBreadcrumb(PendingAffordabilityContext(stage: "cancelled"), store: store, modelLabel: modelLabel)
+            return TurnOutput(
+                responseMarkdown: "Tudo certo! Não criei nenhum lançamento. Quando quiser simular outra compra ou colar outro link, é só enviar.",
+                thinkingContent: nil,
+                executedSteps: steps,
+                followUps: [
+                    "Qual é o panorama completo das minhas contas?",
+                    "Analise meus próximos 12 meses e diga se há risco de caixa negativo"
+                ],
+                shouldClose: false,
+                engineUsed: !forceDeterministicFallbackForTesting && hasConfiguredAI ? backend.displayBadge : modelLabel
+            )
+        }
+
+        guard parsed.isAffordabilityIntent else {
+            if pendingAffordabilityContext != nil {
+                pendingAffordabilityContext = nil
+            }
+            return nil
+        }
+
+        // 1) Conversão Interativa em Card de Confirmação de Lançamento
+        if parsed.isAffirmativeLaunch, let baseReport = recentReport {
+            logStep("🧾 Preparando Card de Confirmação de Lançamento (somente leitura até sua confirmação)...")
+            let draft = AffordabilityConversationPlanner.buildTransactionDraft(
+                from: baseReport,
+                overrideMethod: parsed.preferredMethod,
+                overrideInstallments: parsed.installments,
+                overrideDate: parsed.targetDate,
+                overrideCardId: parsed.matchedCardId,
+                overrideAccountId: parsed.matchedAccountId,
+                overrideCategoryId: parsed.matchedCategoryId,
+                store: store
+            )
+            pendingAffordabilityContext = nil
+            saveAffordabilityContextBreadcrumb(PendingAffordabilityContext(stage: "draft_ready"), store: store, modelLabel: modelLabel)
+
+            let md = """
+            Perfeito! Preparei o **Card de Confirmação de Lançamento** abaixo para **\(draft.itemName)** (\(AffordabilityEngine.formatBRL(draft.amount))).
+            Revise ou edite qualquer campo (data, forma de pagamento, conta/cartão, parcelas, categoria ou link) e clique em **Confirmar e Lançar** para gravar na sua base.
+            """
+            return TurnOutput(
+                responseMarkdown: md,
+                thinkingContent: isThinkingEnabled ? "Montei o rascunho de transação a partir do AffordabilityReport recomendado, preservando o link nas observações e aguardando clique explícito do usuário." : nil,
+                executedSteps: steps,
+                followUps: [],
+                shouldClose: false,
+                engineUsed: !forceDeterministicFallbackForTesting && hasConfiguredAI ? backend.displayBadge : modelLabel,
+                affordabilityReport: nil,
+                affordabilityDraft: draft
+            )
+        }
+
+        // 2) Extração Assíncrona de Link de Produto (quando houver URL na mensagem)
+        var extractedLinkInfo: ProductLinkExtractionResult? = nil
+        if let url = parsed.productURL {
+            logStep("🔗 Extraindo dados do produto em \(ProductLinkExtractor.cleanDomain(from: url))...")
+            let info = await ProductLinkExtractor.fetchAndExtract(from: url)
+            extractedLinkInfo = info
+            if let price = info.priceBRL {
+                logStep("✅ Produto identificado: \(info.title ?? info.domain) • \(AffordabilityEngine.formatBRL(price))")
+            } else {
+                logStep("ℹ️ Preço não disponível automaticamente em \(info.domain) (\(info.blockedReason ?? "parcial")); solicitando apenas o valor.")
+            }
+        }
+
+        // 3) Consolidação de Slots (Mensagem Atual + Link Extraído + Contexto Pendente / Relatório Anterior)
+        let isFollowUpVariantOnLastReport = activePending == nil && recentReport != nil && parsed.amount == nil && extractedLinkInfo?.priceBRL == nil && (
+            parsed.preferredMethod != nil || parsed.installments != nil || cleanPrompt.localizedCaseInsensitiveContains("testar pagamento") || cleanPrompt.localizedCaseInsensitiveContains("simular em mais parcelas")
+        )
+
+        let resolvedURL: URL? = parsed.productURL
+            ?? activePending?.productURLString.flatMap { URL(string: $0) }
+            ?? (isFollowUpVariantOnLastReport ? recentReport?.query.productURL : nil)
+
+        let resolvedItemName: String? = parsed.itemName
+            ?? extractedLinkInfo?.title
+            ?? activePending?.itemName
+            ?? (isFollowUpVariantOnLastReport ? recentReport?.query.itemName : nil)
+
+        let resolvedAmount: Decimal? = parsed.amount
+            ?? extractedLinkInfo?.priceBRL
+            ?? activePending?.amount
+            ?? (isFollowUpVariantOnLastReport ? recentReport?.query.amount : nil)
+
+        let resolvedInstallments: Int? = {
+            if let explicit = parsed.installments { return explicit }
+            if cleanPrompt.localizedCaseInsensitiveContains("simular em mais parcelas"), let prev = recentReport {
+                return min(24, max(6, prev.creditCardOption.recommendedInstallments * 2))
+            }
+            if parsed.preferredMethod == .cash { return nil }
+            return activePending?.installments
+        }()
+
+        let resolvedMethod: AffordabilityPaymentMethod = {
+            if cleanPrompt.localizedCaseInsensitiveContains("testar pagamento") && cleanPrompt.localizedCaseInsensitiveContains("vista") {
+                return .cash
+            }
+            if cleanPrompt.localizedCaseInsensitiveContains("simular em mais parcelas") {
+                return .creditCard
+            }
+            if let m = parsed.preferredMethod { return m }
+            if let pendingM = activePending?.preferredMethod, pendingM != .auto { return pendingM }
+            return .auto
+        }()
+
+        let resolvedDate: Date = parsed.targetDate
+            ?? activePending?.targetDate
+            ?? (isFollowUpVariantOnLastReport ? (recentReport?.query.targetDate ?? store.effectiveCurrentDate) : store.effectiveCurrentDate)
+
+        let resolvedCategoryId: UUID? = parsed.matchedCategoryId
+            ?? activePending?.categoryId
+            ?? (isFollowUpVariantOnLastReport ? recentReport?.resolvedCategoryId : nil)
+
+        // 4) Slot-Filling: Se ainda falta o valor monetário essencial, pergunta de forma curta e direta
+        guard let finalAmount = resolvedAmount, finalAmount > .zero else {
+            let pending = PendingAffordabilityContext(
+                stage: "awaiting_price",
+                itemName: resolvedItemName,
+                amount: nil,
+                preferredMethod: resolvedMethod,
+                installments: resolvedInstallments,
+                targetDate: resolvedDate,
+                categoryId: resolvedCategoryId,
+                productURLString: resolvedURL?.absoluteString,
+                domain: extractedLinkInfo?.domain ?? activePending?.domain,
+                blockedReason: extractedLinkInfo?.blockedReason
+            )
+            pendingAffordabilityContext = pending
+            saveAffordabilityContextBreadcrumb(pending, store: store, modelLabel: modelLabel)
+
+            let askMarkdown: String = {
+                if let info = extractedLinkInfo {
+                    let titleLabel = info.title.map { "**\($0)**" } ?? "o produto em **\(info.domain)**"
+                    return """
+                    Identifiquei o link para \(titleLabel), mas o site não disponibilizou o preço automaticamente (\(info.blockedReason ?? "proteção anti-bot")).
+
+                    Qual é o **valor em R$** do produto (e se prefere pagar à vista ou parcelado)?
+                    """
+                } else if let name = resolvedItemName {
+                    return "Para eu calcular o impacto exato no seu caixa, cartões e orçamentos: qual é o **valor em R$** de **\(name)**?"
+                } else {
+                    return "Claro! Qual é o **valor em R$** (e o que deseja comprar) para eu simular o impacto no seu Vale Intramês, cartões e tetos de orçamento?"
+                }
+            }()
+
+            return TurnOutput(
+                responseMarkdown: askMarkdown,
+                thinkingContent: isThinkingEnabled ? "Falta o valor monetário essencial da compra; solicitei apenas o valor antes de executar o AffordabilityEngine." : nil,
+                executedSteps: steps,
+                followUps: ["R$ 1.500 à vista", "R$ 3.500 em 10x", "R$ 800 no cartão"],
+                shouldClose: false,
+                engineUsed: !forceDeterministicFallbackForTesting && hasConfiguredAI ? backend.displayBadge : modelLabel
+            )
+        }
+
+        // 5) Execução Determinística Read-Only no AffordabilityEngine
+        let finalTitle = resolvedItemName ?? (resolvedMethod == .financing ? "Bem Financiado" : "Compra Simulada")
+        logStep("🧮 Simulando '\(finalTitle)' (\(AffordabilityEngine.formatBRL(finalAmount))) no AffordabilityEngine (Vale Intramês, cartões, DTI e tetos)...")
+
+        let query = AffordabilityQuery(
+            itemName: finalTitle,
+            amount: finalAmount,
+            preferredMethod: resolvedMethod,
+            installments: resolvedInstallments,
+            targetDate: resolvedDate,
+            categoryId: resolvedCategoryId,
+            productURL: resolvedURL
+        )
+        let report = AffordabilityEngine.evaluate(query: query, store: store)
+
+        pendingAffordabilityContext = nil
+        lastAffordabilityReport = report
+        saveAffordabilityContextBreadcrumb(PendingAffordabilityContext(stage: "evaluated"), store: store, modelLabel: modelLabel)
+
+        let reportDict = AffordabilityConversationPlanner.reportToDictionary(report)
+        if let jsonData = try? JSONSerialization.data(withJSONObject: reportDict, options: [.sortedKeys]),
+           let jsonStr = String(data: jsonData, encoding: .utf8) {
+            store.chatHistory.append(
+                ChatMessage(
+                    role: .tool,
+                    content: jsonStr,
+                    timestamp: Date(),
+                    modelUsed: modelLabel,
+                    toolName: "simulate_purchase_affordability",
+                    toolCallId: UUID().uuidString
+                )
+            )
+        }
+
+        let deterministicMarkdown = AffordabilityConversationPlanner.buildMarkdownResponse(for: report)
+        let followUps: [String] = {
+            switch report.verdict {
+            case .approved, .approvedWithCaution:
+                var chips = ["Lançar compra recomendada"]
+                if report.query.preferredMethod != .cash {
+                    chips.append("Testar pagamento à vista")
+                }
+                if !store.creditCards.isEmpty {
+                    chips.append("Simular em mais parcelas")
+                }
+                return chips
+            case .notRecommended:
+                var chips: [String] = []
+                if !store.creditCards.isEmpty {
+                    chips.append("Simular em mais parcelas")
+                }
+                chips.append("Prosseguir e preparar lançamento")
+                return chips
+            }
+        }()
+
+        // Enriquecimento narrativo opcional via Apple Intelligence preservando 100% dos números determinísticos
+        if !forceDeterministicFallbackForTesting, hasConfiguredAI, case .appleFoundationModels = backend,
+           let jsonData = try? JSONSerialization.data(withJSONObject: reportDict, options: [.sortedKeys]),
+           let jsonStr = String(data: jsonData, encoding: .utf8) {
+            let directive = """
+            VOCÊ ESTÁ EXPLICANDO O RESULTADO DETERMINÍSTICO DO AFFORDABILITYENGINE ("Posso Comprar Isso?"):
+            - PROIBIDO fazer qualquer conta de cabeça ou inventar valores, datas, limites ou taxas. Use APENAS os valores exatos do JSON.
+            - Explique de forma direta e acionável em português (3 a 5 linhas) o veredito (\(report.verdict.badgeTitle)) e a recomendação principal.
+            - Termine perguntando se o usuário deseja preparar o Card de Confirmação de Lançamento.
+            """
+            if let appleOut = try? await LocalLLMRuntime.shared.runNativeAppleIntelligenceAgentTurn(
+                userPrompt: cleanPrompt,
+                store: store,
+                isThinkingEnabled: isThinkingEnabled,
+                preGroundedContext: (steps: steps, compactJson: jsonStr, directive: directive),
+                onStepUpdate: onStepUpdate,
+                onThinkingUpdate: onThinkingUpdate,
+                onContentUpdate: nil
+            ) {
+                let candidate = appleOut.responseMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+                let amountFormatted = AffordabilityEngine.formatBRL(report.query.amount)
+                if !candidate.isEmpty && (candidate.contains(amountFormatted) || candidate.localizedCaseInsensitiveContains(report.query.itemName)) {
+                    return TurnOutput(
+                        responseMarkdown: candidate,
+                        thinkingContent: appleOut.thinkingContent,
+                        executedSteps: steps + appleOut.executedSteps,
+                        followUps: followUps,
+                        shouldClose: false,
+                        engineUsed: backend.displayBadge,
+                        affordabilityReport: report,
+                        affordabilityDraft: nil
+                    )
+                }
+            }
+        }
+
+        return TurnOutput(
+            responseMarkdown: deterministicMarkdown,
+            thinkingContent: isThinkingEnabled ? "Simulação read-only concluída no AffordabilityEngine em Decimal sem mutar nenhum dado real." : nil,
+            executedSteps: steps,
+            followUps: followUps,
+            shouldClose: false,
+            engineUsed: !forceDeterministicFallbackForTesting && hasConfiguredAI ? backend.displayBadge : modelLabel,
+            affordabilityReport: report,
+            affordabilityDraft: nil
+        )
+    }
+
+    private func saveAffordabilityContextBreadcrumb(
+        _ context: PendingAffordabilityContext,
+        store: FinancialDataStore,
+        modelLabel: String
+    ) {
+        guard let data = try? JSONEncoder().encode(context),
+              let str = String(data: data, encoding: .utf8) else { return }
+        store.chatHistory.append(
+            ChatMessage(
+                role: .tool,
+                content: str,
+                timestamp: Date(),
+                modelUsed: modelLabel,
+                toolName: AffordabilityConversationPlanner.contextToolName,
+                toolCallId: UUID().uuidString
+            )
+        )
     }
 }

@@ -457,6 +457,7 @@ public final class FinancialDataStore: ObservableObject {
     }
     @Published public var llmConfig: LLMConfiguration = LLMConfiguration()
     @Published public var chatHistory: [ChatMessage] = []
+    @Published public var isAffordabilityModeFocused: Bool = false
     @Published public var selectedMonth: Date = Date()
     /// Contador monotônico de revisão de dados para garantir invalidação de cache O(1) e atualização real-time de listas SwiftUI.
     @Published public private(set) var dataRevision: UInt64 = 0

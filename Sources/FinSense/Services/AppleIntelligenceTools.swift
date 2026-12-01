@@ -30,6 +30,8 @@ public enum AppleIntelligenceToolFactory {
             AppleSimulateContractPlanTool(store: store, onActivity: onActivity),
             AppleTransactionsTool(store: store, onActivity: onActivity),
             AppleBudgetsDebtsAndCutsTool(store: store, onActivity: onActivity),
+            AppleSimulatePurchaseAffordabilityTool(store: store, onActivity: onActivity),
+            AppleExtractProductLinkTool(onActivity: onActivity),
             AppleWebLookupTool(store: store, onActivity: onActivity),
             AppleUnsupportedCapabilityTool(onActivity: onActivity)
         ]
@@ -457,6 +459,83 @@ public struct AppleUnsupportedCapabilityTool: FoundationModels.Tool, @unchecked 
             "requiredData": "Integração financeira externa (B3 / Open Finance)"
         ])
         return encodeCompactResult(res, maxLength: 800)
+    }
+}
+
+@available(macOS 26.0, *)
+public struct AppleSimulatePurchaseAffordabilityTool: FoundationModels.Tool, @unchecked Sendable {
+    public let name = "simulate_purchase_affordability"
+    public let description = "Simula deterministicamente se o usuário pode comprar um item ('Posso Comprar Isso?'), avaliando compra à vista (Vale Intramês e próxima data segura), cartões de crédito (limite e melhor parcelamento), financiamento (PRICE + DTI) e tetos de orçamento."
+
+    @Generable
+    public struct Arguments {
+        @Guide(description: "Nome do item ou bem (ex: 'iPhone 15 Pro', 'Carro', 'Notebook')")
+        public var itemName: String
+        @Guide(description: "Valor total em R$ (ex: 5000.0)")
+        public var amount: Double
+        @Guide(description: "Método preferido opcional: 'auto', 'cash', 'creditCard' ou 'financing'")
+        public var preferredMethod: String?
+        @Guide(description: "Quantidade de parcelas opcional (ex: 1, 3, 6, 12, 48)")
+        public var installments: Int?
+        @Guide(description: "Data desejada YYYY-MM-DD opcional")
+        public var targetDate: String?
+        @Guide(description: "URL do produto opcional")
+        public var productURL: String?
+    }
+
+    private let store: FinancialDataStore
+    private let onActivity: AppleToolActivityHandler?
+
+    public init(store: FinancialDataStore, onActivity: AppleToolActivityHandler?) {
+        self.store = store
+        self.onActivity = onActivity
+    }
+
+    public func call(arguments: Arguments) async throws -> String {
+        onActivity?(
+            "🛍️ Simulando viabilidade de '\(arguments.itemName)' no AffordabilityEngine...",
+            "Executando cálculo determinístico em Decimal de Vale Intramês, cartões, DTI e tetos de orçamento."
+        )
+        var params: [String: Any] = [
+            "itemName": arguments.itemName,
+            "amount": arguments.amount
+        ]
+        if let m = arguments.preferredMethod, !m.isEmpty { params["preferredMethod"] = m }
+        if let inst = arguments.installments { params["installments"] = inst }
+        if let td = arguments.targetDate, !td.isEmpty { params["targetDate"] = td }
+        if let url = arguments.productURL, !url.isEmpty { params["productURL"] = url }
+
+        let tool = await MainActor.run { SimulatePurchaseAffordabilityTool(store: store) }
+        let res = try await tool.execute(parameters: params)
+        return encodeCompactResult(res, maxLength: 2300)
+    }
+}
+
+@available(macOS 26.0, *)
+public struct AppleExtractProductLinkTool: FoundationModels.Tool, @unchecked Sendable {
+    public let name = "extract_product_link"
+    public let description = "Extrai título e preço em BRL de uma URL de produto (Amazon, Mercado Livre, Kabum, etc.)."
+
+    @Generable
+    public struct Arguments {
+        @Guide(description: "URL completa http/https do produto")
+        public var url: String
+    }
+
+    private let onActivity: AppleToolActivityHandler?
+
+    public init(onActivity: AppleToolActivityHandler?) {
+        self.onActivity = onActivity
+    }
+
+    public func call(arguments: Arguments) async throws -> String {
+        onActivity?(
+            "🔗 Extraindo metadados do link de produto...",
+            "Buscando JSON-LD, OpenGraph e preço em R$ na URL informada."
+        )
+        let tool = await MainActor.run { ExtractProductLinkTool() }
+        let res = try await tool.execute(parameters: ["url": arguments.url])
+        return encodeCompactResult(res, maxLength: 1200)
     }
 }
 #endif

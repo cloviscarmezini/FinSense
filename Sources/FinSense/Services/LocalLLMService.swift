@@ -624,7 +624,9 @@ public final class LocalLLMService: ObservableObject {
             suggestedFollowUps: orchestratorOutput.followUps,
             shouldCloseChat: orchestratorOutput.shouldClose,
             thinkingContent: orchestratorOutput.thinkingContent,
-            thinkingDurationSeconds: elapsed
+            thinkingDurationSeconds: elapsed,
+            affordabilityReport: orchestratorOutput.affordabilityReport,
+            affordabilityDraft: orchestratorOutput.affordabilityDraft
         )
         store.chatHistory.append(assistantMsg)
         store.save()
