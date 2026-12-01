@@ -197,6 +197,23 @@ FinSense (macOS App)
   - Botão secundário glass **`Posso Comprar?`** à esquerda do CTA `+ Novo` no cabeçalho do Dashboard abrindo o Chat IA Local focado na simulação.
   - Slot-filling automático quando falta o preço (ou link bloqueado), **Card de Veredito Visual** (Esmeralda / Âmbar / Coral + comparativo À Vista vs. Parcelado vs. Financiamento) e **Card de Confirmação de Lançamento** editável inline que só grava no `FinancialDataStore` após clique explícito em **`Confirmar e Lançar`** (salvando o link do produto nas observações).
 
+### 2.14. Perfis Financeiros Isolados (Workspaces) & Repasses Bidirecionais Desacoplados (Desktop macOS)
+- **Modelo de Dados & Migração Legada Segura (`FinancialProfile`, `FinancialDataStore.swift`):**
+  - Entidade `FinancialProfile` (`id`, `name`, `icon`, `accentColorHex`, `isMain`, `internalAccountId`, `isArchived`, `createdAt`) persistida no `FinancialDatabaseSnapshot` (com paridade de exportação/importação granular e completa).
+  - Contas (`BankAccount`), transações (`FinancialTransaction`), previsões (`CategoryProvision`) e cotas (`CategoryQuotaRule`) carregam `profileId: UUID?`; transações de ponte possuem `targetProfileId: UUID?`, `linkedProfileTransactionId: UUID?` e `transactionOrigin = .profileTransfer`.
+  - Migração automática (`migrateLegacyDataToMainProfileIfNeeded()`) garante exatamente 1 perfil principal (`isMain = true`, padrão `"Casa"`) e atribui todos os registros legados sem `profileId` a ele sem perda de histórico nem quebra do `CloudSyncService`. Categorias permanecem compartilhadas/globais entre todos os perfis.
+- **Provisionamento Desacoplado & Isolamento Total (`FinancialDataStore+Profiles.swift`, `MultidimensionalAnalyticsEngine.swift`):**
+  - Ao criar um perfil secundário (`createSecondaryProfile`), cria-se automaticamente sua **Carteira Interna** (`BankAccount` exclusiva com `profileId == newProfile.id`, `initialBalance = 0,00`), sem gerar nenhuma transação automática.
+  - Estado reativo `activeProfileId` (persistido em `UserDefaults` apenas fora de diretórios de teste isolados) alimenta coleções filtradas (`activeAccounts`, `activeTransactions`, `activeProvisions`, `activeCategoryQuotas`, `activeCreditCards`, `activeInvestments`, `activeContracts`, `activeSinkingFunds`).
+  - `DashboardView`, `TransactionsView`, índices de transações (`ensureTransactionIndexesBuilt`), `IntraMonthCashFlowEngine` e `MultidimensionalAnalyticsEngine` operam 100% isolados por `activeProfileId`: transações internas de um perfil secundário nunca vazam para saldos, orçamentos, gráficos ou Vale Intramês do perfil Global.
+- **Ponte Bidirecional Desacoplada (`Global ↔ Perfil`) & Sincronização Atômica:**
+  - *Global → Perfil (`createProfileTransfer` / `"Destinar a um Perfil"`):* Lança despesa no Global (impactando orçamento na origem) e espelha receita na Carteira Interna do perfil de destino. Enquanto pendente (`isPaid = false`), bloqueia orçamento/Vale Intramês no Global e aparece como `Previsto` no destino; ao pagar, debita o Global e efetiva o crédito no perfil via `linkedProfileTransactionId`. Suporta `.single`, `.repeated` e `.recurring`.
+  - *Perfil → Global (`createReturnToGlobalTransfer` / `"Devolver para Global"`):* Debita a Carteira Interna do perfil secundário e credita atomicamente a conta Global escolhida via `linkedProfileTransactionId` (suportando `.single`, `.repeated` e `.recurring`).
+  - *Sincronização Atômica:* Edições de valor/data/categoria, confirmações/estornos de pagamento (`toggleTransactionPaid`, `markTransactionsPaid`), cancelamento de recorrência e exclusões (`deleteTransaction`) propagam atomicamente para a ponta espelhada pareada.
+- **Navegação Adaptativa & UI (`FinSenseApp.swift`, `ProfileComponentsView.swift`, `SettingsView.swift`, `TransactionsView.swift`):**
+  - Seletor dropdown no topo da sidebar (`ProfileSwitcherMenuView`, com atalhos `⌥⌘1`–`⌥⌘9`), pílula contextual (`ProfileContextPillView` exibindo `● Perfil: <Nome>`) nos cabeçalhos de telas quando em workspace secundário e sidebar enxuta exibindo apenas `Dashboard`, `Transações`, `Gráficos & Analytics` e `Configurações` nos perfis secundários.
+  - Gestão de perfis (criar, editar ícone/cor, arquivar/reativar) disponível em **Configurações → Perfis** (`ProfilesManagementSectionView`).
+
 ---
 
 ## 3. Guia de Arquivos e Estrutura de Código
@@ -220,6 +237,8 @@ FinSense (macOS App)
 | Extrator de Links de Produto | `Sources/FinSense/Services/ProductLinkExtractor.swift` | Parsing resiliente JSON-LD, OpenGraph e fallback `R$` para URLs de e-commerce |
 | Planejador Conversacional | `Sources/FinSense/Services/AffordabilityConversationPlanner.swift` | Slot-filling multi-turno, tools da IA Local e confirmação explícita de transação |
 | Cards Bento no Chat IA | `Sources/FinSense/Views/AffordabilityChatCardsView.swift` | Card de Veredito Visual e Card Editável de Confirmação de Lançamento |
+| Workspaces & Repasses | `Sources/FinSense/Services/FinancialDataStore+Profiles.swift` | Sub-ledgers isolados, carteira interna desacoplada e espelhamento bidirecional |
+| Componentes UI de Perfis | `Sources/FinSense/Views/ProfileComponentsView.swift` | Seletor na sidebar, pílula contextual, modal de criação/edição e gestão em Ajustes |
 
 ---
 
@@ -249,4 +268,7 @@ swift test --filter MultidimensionalAnalyticsTests
 
 # Rodar testes do Simulador Conversacional "Posso Comprar Isso?" e Extrator de Links
 swift test --filter AffordabilitySimulatorTests
+
+# Rodar testes de Perfis Financeiros Isolados e Repasse Bidirecional
+swift test --filter ProfileWorkspacesTests
 ```
