@@ -550,6 +550,7 @@ public final class CloudSyncService: ObservableObject {
     public func enqueueAllLocalData() {
         guard let store else { return }
 
+        let profiles = store.profiles
         let accounts = store.accounts
         let creditCards = store.creditCards
         let creditCardInvoices = store.creditCardInvoices
@@ -597,6 +598,7 @@ public final class CloudSyncService: ObservableObject {
         }
 
         // Enqueue in strict dependency order:
+        addItems(items: profiles, entityName: "financial_profiles", idKeyPath: \.id)
         addItems(items: accounts, entityName: "bank_accounts", idKeyPath: \.id)
         addItems(items: creditCards, entityName: "credit_cards", idKeyPath: \.id)
         addItems(items: creditCardInvoices, entityName: "credit_card_invoices", idKeyPath: \.id)
@@ -657,6 +659,7 @@ public final class CloudSyncService: ObservableObject {
                 if change.operation == "DELETE" {
                     switch change.entityName {
                     case "financial_transactions": store.transactions.removeAll { $0.id == change.entityId }
+                    case "financial_profiles": store.profiles.removeAll { $0.id == change.entityId }
                     case "bank_accounts": store.accounts.removeAll { $0.id == change.entityId }
                     case "credit_cards": store.creditCards.removeAll { $0.id == change.entityId }
                     case "credit_card_invoices": store.creditCardInvoices.removeAll { $0.id == change.entityId }
@@ -690,6 +693,11 @@ public final class CloudSyncService: ObservableObject {
                             }
                             if let idx = store.transactions.firstIndex(where: { $0.id == item.id }) { store.transactions[idx] = item }
                             else { store.transactions.append(item) }
+                            appliedChangesCount += 1
+                        case "financial_profiles":
+                            let item = try decoder.decode(FinancialProfile.self, from: rawData)
+                            if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) { store.profiles[idx] = item }
+                            else { store.profiles.append(item) }
                             appliedChangesCount += 1
                         case "bank_accounts":
                             let item = try decoder.decode(BankAccount.self, from: rawData)
@@ -825,6 +833,7 @@ public final class CloudSyncService: ObservableObject {
 
             switch tomb.entityName {
             case "financial_transactions": store.transactions.removeAll { $0.id == tomb.entityId }
+            case "financial_profiles": store.profiles.removeAll { $0.id == tomb.entityId }
             case "bank_accounts": store.accounts.removeAll { $0.id == tomb.entityId }
             case "credit_cards": store.creditCards.removeAll { $0.id == tomb.entityId }
             case "credit_card_invoices": store.creditCardInvoices.removeAll { $0.id == tomb.entityId }
@@ -867,6 +876,13 @@ public final class CloudSyncService: ObservableObject {
                 }
                 if let idx = store.transactions.firstIndex(where: { $0.id == item.id }) { store.transactions[idx] = item }
                 else { store.transactions.append(item) }
+            }
+        }
+        if let profiles = deltas.financialProfiles {
+            for item in profiles {
+                if outboxQueue.contains(where: { $0.entityId == item.id }) { continue }
+                if let idx = store.profiles.firstIndex(where: { $0.id == item.id }) { store.profiles[idx] = item }
+                else { store.profiles.append(item) }
             }
         }
         if let accounts = deltas.bankAccounts {
@@ -1013,6 +1029,7 @@ public final class CloudSyncService: ObservableObject {
         seedProgress = 0.0
         seedStatusText = "Iniciando preparação da base..."
 
+        let profiles = store.profiles
         let accounts = store.accounts
         let creditCards = store.creditCards
         let creditCardInvoices = store.creditCardInvoices
@@ -1034,7 +1051,7 @@ public final class CloudSyncService: ObservableObject {
         let netWorthSnapshots = store.netWorthSnapshots
         let fireScenarios = store.fireScenarios
         let countParts: [Int] = [
-            accounts.count, creditCards.count, creditCardInvoices.count,
+            profiles.count, accounts.count, creditCards.count, creditCardInvoices.count,
             categories.count, transactions.count, investments.count,
             debts.count, contracts.count, provisions.count,
             quotas.count, sinkingFunds.count, scenarios.count,
@@ -1085,6 +1102,7 @@ public final class CloudSyncService: ObservableObject {
                 await Task.yield()
             }
 
+            await processBatch(items: profiles, entityName: "financial_profiles", idKeyPath: \.id, progressLabel: "Perfis")
             await processBatch(items: accounts, entityName: "bank_accounts", idKeyPath: \.id, progressLabel: "Contas")
             await processBatch(items: creditCards, entityName: "credit_cards", idKeyPath: \.id, progressLabel: "Cartões de Crédito")
             await processBatch(items: creditCardInvoices, entityName: "credit_card_invoices", idKeyPath: \.id, progressLabel: "Faturas")

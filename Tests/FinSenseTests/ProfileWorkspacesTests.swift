@@ -345,4 +345,47 @@ final class ProfileWorkspacesTests: XCTestCase {
         XCTAssertGreaterThan(result.totalImportedItems, 0)
         XCTAssertTrue(targetStore.profiles.contains(where: { $0.id == childProfile.id && !$0.isMain && $0.name == "Projeto" }))
     }
+
+    func testCrossStoreExportImportRemapsMainProfileAndPreservesTransferLinks() throws {
+        let src = makeIsolatedStore()
+        let refDate = date(year: 2026, month: 12, day: 5)
+        let globalAcc = BankAccount(name: "Conta Casa", initialBalance: 2_000.0, profileId: src.mainProfileId)
+        src.accounts.append(globalAcc)
+        let catId = src.fallbackCategoryId(for: .expense)
+        let child = src.createSecondaryProfile(name: "Clovis")
+        _ = src.createProfileTransfer(
+            toTargetProfileId: child.id,
+            name: "Repasse Backup",
+            amount: 450.0,
+            date: refDate,
+            firstOccurrencePaid: true,
+            categoryId: catId,
+            sourceAccountId: globalAcc.id,
+            referenceNow: refDate
+        )
+        src.setCategoryProvision(categoryId: catId, estimatedAmount: 800.0, for: refDate, repeatForFutureMonths: false)
+
+        let archive = try XCTUnwrap(src.exportFullDatabaseArchive(compress: true))
+
+        // Base destino já possui seu próprio Perfil Principal com UUID distinto
+        let dst = makeIsolatedStore()
+        let dstMainId = dst.mainProfileId
+        XCTAssertNotEqual(dstMainId, src.mainProfileId)
+
+        let pkg = try dst.prepareDatabaseImportPackage(from: archive)
+        _ = dst.executeSelectiveDatabaseImportSync(package: pkg, selectedTargets: Set(ExportDataTarget.allCases))
+
+        // Deve manter exatamente 1 perfil principal (sem duplicar "Casa") e 1 secundário "Clovis"
+        XCTAssertEqual(dst.profiles.filter(\.isMain).count, 1)
+        XCTAssertEqual(dst.mainProfileId, dstMainId)
+        XCTAssertEqual(dst.secondaryProfiles.count, 1)
+        XCTAssertEqual(dst.secondaryProfiles.first?.name, "Clovis")
+
+        // Saldo do Global e do secundário preservados após importação
+        XCTAssertEqual(dst.totalCheckingBalanceNow, 1_550.0, accuracy: 0.01)
+        dst.switchActiveProfile(to: dst.secondaryProfiles[0].id)
+        XCTAssertEqual(dst.totalCheckingBalanceNow, 450.0, accuracy: 0.01)
+        XCTAssertEqual(dst.activeTransactions.first?.profileId, dst.secondaryProfiles[0].id)
+        XCTAssertNotNil(dst.activeTransactions.first?.linkedProfileTransactionId)
+    }
 }

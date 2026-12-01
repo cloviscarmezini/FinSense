@@ -1191,7 +1191,7 @@ public final class FinancialDataStore: ObservableObject {
             incomeSources: targets.contains(.incomeSources) ? incomeSources : [],
             netWorthSnapshots: targets.contains(.netWorthAndAssets) ? netWorthSnapshots : [],
             fireScenarios: targets.contains(.fireScenarios) ? fireScenarios : [],
-            profiles: (targets.contains(.accounts) || targets.contains(.transactions)) ? profiles : nil,
+            profiles: (targets.contains(.accounts) || targets.contains(.transactions) || targets.contains(.provisions)) ? profiles : nil,
             assets: targets.contains(.assets) ? collectExportableAssets() : nil,
             llmConfig: LLMConfiguration(),
             chatHistory: [],
@@ -1774,18 +1774,40 @@ public final class FinancialDataStore: ObservableObject {
 
         // 2. Índices de Contas e Importação de Contas
         onProgress?(0.25, "Validando e importando contas bancárias...")
+        var profileIdMap: [UUID: UUID] = [:]
+        let localMainProfileId = profiles.first(where: \.isMain)?.id
         if let importedProfiles = snapshot.profiles,
-           (selectedTargets.contains(.accounts) || selectedTargets.contains(.transactions)) {
+           (selectedTargets.contains(.accounts) || selectedTargets.contains(.transactions) || selectedTargets.contains(.provisions)) {
             var existingProfileIds = Set(profiles.map(\.id))
-            let hasMainAlready = profiles.contains(where: \.isMain)
-            for srcProfile in importedProfiles where !existingProfileIds.contains(srcProfile.id) {
-                var newProfile = srcProfile
-                if hasMainAlready && newProfile.isMain {
-                    newProfile.isMain = false
-                }
-                profiles.append(newProfile)
-                existingProfileIds.insert(newProfile.id)
+            var existingSecondaryByName: [String: UUID] = [:]
+            for prof in profiles where !prof.isMain {
+                existingSecondaryByName[Self.normalizeKey(prof.name)] = prof.id
             }
+            for srcProfile in importedProfiles {
+                if srcProfile.isMain, let localMain = localMainProfileId {
+                    profileIdMap[srcProfile.id] = localMain
+                    continue
+                }
+                if existingProfileIds.contains(srcProfile.id) {
+                    profileIdMap[srcProfile.id] = srcProfile.id
+                    continue
+                }
+                let nameKey = Self.normalizeKey(srcProfile.name)
+                if !srcProfile.isMain, let matchedSecondaryId = existingSecondaryByName[nameKey] {
+                    profileIdMap[srcProfile.id] = matchedSecondaryId
+                    continue
+                }
+                profiles.append(srcProfile)
+                existingProfileIds.insert(srcProfile.id)
+                if !srcProfile.isMain {
+                    existingSecondaryByName[nameKey] = srcProfile.id
+                }
+                profileIdMap[srcProfile.id] = srcProfile.id
+            }
+        }
+        func remapProfileId(_ rawId: UUID?) -> UUID? {
+            guard let rawId else { return nil }
+            return profileIdMap[rawId] ?? rawId
         }
         let sourceAccountsById = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0) })
         var accountIdMap: [UUID: UUID] = [:]
@@ -1810,6 +1832,7 @@ public final class FinancialDataStore: ObservableObject {
                 }
                 // Cria automaticamente a conta referenciada para manter consistência referencial!
                 var newAcc = srcAcc
+                newAcc.profileId = remapProfileId(srcAcc.profileId)
                 newAcc.customImagePath = restoreAssetIfAvailable(originalPath: srcAcc.customImagePath)
                 accounts.append(newAcc)
                 existingAccById.insert(newAcc.id)
@@ -1850,6 +1873,7 @@ public final class FinancialDataStore: ObservableObject {
                     res.skippedDuplicatesTotal += 1
                 } else {
                     var importedAcc = srcAcc
+                    importedAcc.profileId = remapProfileId(srcAcc.profileId)
                     importedAcc.customImagePath = restoreAssetIfAvailable(originalPath: srcAcc.customImagePath)
                     accounts.append(importedAcc)
                     existingAccById.insert(importedAcc.id)
@@ -2192,6 +2216,8 @@ public final class FinancialDataStore: ObservableObject {
                 }
 
                 var newTx = srcTx
+                newTx.profileId = remapProfileId(srcTx.profileId)
+                newTx.targetProfileId = remapProfileId(srcTx.targetProfileId)
                 if currentTxIds.contains(newTx.id) {
                     newTx.id = UUID()
                 }
@@ -2233,11 +2259,20 @@ public final class FinancialDataStore: ObservableObject {
                 res.importedTransactions += 1
             }
 
-            // Remapeia paymentTransactionId nas faturas importadas para refletir o ID real na base destino
+            // Remapeia paymentTransactionId nas faturas importadas e linkedProfileTransactionId em repasses pareados
             for idx in importedOrReferencedInvoiceIndices where creditCardInvoices.indices.contains(idx) {
                 if let oldPayTxId = creditCardInvoices[idx].paymentTransactionId,
                    let mappedPayTxId = transactionIdMap[oldPayTxId] {
                     creditCardInvoices[idx].paymentTransactionId = mappedPayTxId
+                }
+            }
+            for idx in transactions.indices {
+                if let oldLinkedProfileTxId = transactions[idx].linkedProfileTransactionId,
+                   let mappedLinkedId = transactionIdMap[oldLinkedProfileTxId] {
+                    transactions[idx].linkedProfileTransactionId = mappedLinkedId
+                    if transactions[idx].transactionOrigin == .profileTransfer {
+                        transactions[idx].linkedEntityID = mappedLinkedId
+                    }
                 }
             }
         }
@@ -2245,18 +2280,21 @@ public final class FinancialDataStore: ObservableObject {
         // 8. Previsões e Cotas
         onProgress?(0.90, "Validando previsões e cotas mensais...")
         if selectedTargets.contains(.provisions) {
+            let fallbackMainId = mainProfileId
             var existingProvIds = Set(provisions.map(\.id))
-            var existingProvKeys = Set(provisions.map { "\($0.categoryId.uuidString)|\($0.yearMonthKey)" })
+            var existingProvKeys = Set(provisions.map { "\(($0.profileId ?? fallbackMainId).uuidString)|\($0.categoryId.uuidString)|\($0.yearMonthKey)" })
 
             for srcProv in (snapshot.provisions ?? []) {
                 let mappedCatId = ensureValidCategoryId(for: srcProv.categoryId, fallbackType: .expense)
-                let key = "\(mappedCatId.uuidString)|\(srcProv.yearMonthKey)"
+                let mappedProfileId = remapProfileId(srcProv.profileId) ?? fallbackMainId
+                let key = "\(mappedProfileId.uuidString)|\(mappedCatId.uuidString)|\(srcProv.yearMonthKey)"
                 if existingProvIds.contains(srcProv.id) || existingProvKeys.contains(key) {
                     res.skippedDuplicatesTotal += 1
                     continue
                 }
                 var newProv = srcProv
                 newProv.categoryId = mappedCatId
+                newProv.profileId = mappedProfileId
                 provisions.append(newProv)
                 existingProvIds.insert(newProv.id)
                 existingProvKeys.insert(key)
@@ -2275,6 +2313,7 @@ public final class FinancialDataStore: ObservableObject {
                 }
                 var newQuota = srcQuota
                 newQuota.categoryId = mappedCatId
+                newQuota.profileId = remapProfileId(srcQuota.profileId) ?? fallbackMainId
                 categoryQuotas.append(newQuota)
                 existingQuotaIds.insert(newQuota.id)
                 existingQuotaKeys.insert(key)

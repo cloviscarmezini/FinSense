@@ -180,6 +180,7 @@ extension FinancialDataStore {
         accounts.append(wallet)
         profiles.append(profile)
         save()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: profile.id, operation: .upsert, entity: profile)
         cloudSyncService?.recordLocalMutation(entityName: "bank_accounts", entityId: wallet.id, operation: .upsert, entity: wallet)
         return profile
     }
@@ -201,26 +202,31 @@ extension FinancialDataStore {
             cloudSyncService?.recordLocalMutation(entityName: "bank_accounts", entityId: walletId, operation: .upsert, entity: accounts[accIdx])
         }
         save()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: clean.id, operation: .upsert, entity: clean)
     }
 
     /// Arquiva um perfil secundário preservando todo o histórico e transações espelhadas.
     public func archiveProfile(_ profileId: UUID) {
         guard let idx = profiles.firstIndex(where: { $0.id == profileId && !$0.isMain }) else { return }
         profiles[idx].isArchived = true
+        let archivedProfile = profiles[idx]
         if activeProfileId == profileId {
             switchActiveProfile(to: mainProfileId)
         } else {
             invalidateDerivedCaches()
         }
         save()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: archivedProfile.id, operation: .upsert, entity: archivedProfile)
     }
 
     /// Reativa um perfil secundário previamente arquivado.
     public func unarchiveProfile(_ profileId: UUID) {
         guard let idx = profiles.firstIndex(where: { $0.id == profileId && !$0.isMain }) else { return }
         profiles[idx].isArchived = false
+        let restoredProfile = profiles[idx]
         _ = migrateLegacyDataToMainProfileIfNeeded()
         save()
+        cloudSyncService?.recordLocalMutation(entityName: "financial_profiles", entityId: restoredProfile.id, operation: .upsert, entity: restoredProfile)
     }
 
     // MARK: - Repasse Bidirecional Desacoplado (Global ↔ Perfil)
