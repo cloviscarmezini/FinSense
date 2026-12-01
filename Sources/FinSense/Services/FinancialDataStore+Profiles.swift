@@ -38,6 +38,56 @@ extension FinancialDataStore {
         activeProfile.isMain
     }
 
+    // MARK: - Coleções Reativas Filtradas pelo Perfil Ativo (Sub-Ledger Isolado)
+
+    public var activeAccounts: [BankAccount] {
+        let targetId = activeProfile.id
+        let fallbackMainId = mainProfileId
+        return accounts.filter { ($0.profileId ?? fallbackMainId) == targetId }
+    }
+
+    public var activeAccountIds: Set<UUID> {
+        Set(activeAccounts.map(\.id))
+    }
+
+    public var activeTransactions: [FinancialTransaction] {
+        let targetId = activeProfile.id
+        let fallbackMainId = mainProfileId
+        return transactions.filter { ($0.profileId ?? fallbackMainId) == targetId }
+    }
+
+    public var activeProvisions: [CategoryProvision] {
+        let targetId = activeProfile.id
+        let fallbackMainId = mainProfileId
+        return provisions.filter { ($0.profileId ?? fallbackMainId) == targetId }
+    }
+
+    public var activeBudgets: [CategoryProvision] {
+        activeProvisions
+    }
+
+    public var activeCategoryQuotas: [CategoryQuotaRule] {
+        let targetId = activeProfile.id
+        let fallbackMainId = mainProfileId
+        return categoryQuotas.filter { ($0.profileId ?? fallbackMainId) == targetId }
+    }
+
+    public var activeCreditCards: [CreditCard] {
+        isActiveProfileMain ? creditCards : []
+    }
+
+    public var activeInvestments: [InvestmentItem] {
+        isActiveProfileMain ? investments : []
+    }
+
+    public var activeContracts: [CreditContract] {
+        isActiveProfileMain ? contracts : []
+    }
+
+    public var activeSinkingFunds: [SinkingFund] {
+        isActiveProfileMain ? sinkingFunds : []
+    }
+
     /// Perfis disponíveis para seleção na barra lateral (Principal primeiro, seguido pelos secundários ativos).
     public var selectableProfiles: [FinancialProfile] {
         let active = profiles.filter { !$0.isArchived }

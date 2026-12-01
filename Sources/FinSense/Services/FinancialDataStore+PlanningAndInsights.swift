@@ -57,7 +57,7 @@ extension FinancialDataStore {
     // MARK: - 2. Sinking Funds (Caixinhas de Provisão Anuais)
 
     public var totalMonthlySinkingFundContribution: Double {
-        sinkingFunds
+        activeSinkingFunds
             .filter(\.isEnabled)
             .reduce(0.0) { partial, fund in
                 let native = DecisionAndScenarioEngine.monthlyReserveContribution(for: fund)

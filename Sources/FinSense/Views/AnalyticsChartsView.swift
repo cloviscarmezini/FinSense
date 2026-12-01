@@ -150,6 +150,14 @@ public struct AnalyticsChartsView: View {
                 TransactionEditorSheet(store: store, llmService: LocalLLMService(), initialType: tx.type, existingTransaction: tx)
             }
         }
+        .onChange(of: store.activeProfileId) { _, _ in
+            filter.selectedAccountIds.removeAll()
+            filter.selectedCreditCardIds.removeAll()
+            drillDownPayload = nil
+            if !store.isActiveProfileMain && (activeTab == .creditCards || activeTab == .debts) {
+                activeTab = .cashFlow
+            }
+        }
     }
 
     private func resetNarrowingFilters() {
@@ -472,11 +480,11 @@ public struct AnalyticsChartsView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if !store.accounts.isEmpty {
+                    if !store.activeAccounts.isEmpty {
                         Text("Contas Bancárias")
                             .font(.caption2.bold())
                             .foregroundStyle(.secondary)
-                        ForEach(store.accounts) { acc in
+                        ForEach(store.activeAccounts) { acc in
                             Toggle(acc.name, isOn: Binding(
                                 get: { filter.selectedAccountIds.contains(acc.id) },
                                 set: { checked in
@@ -488,12 +496,12 @@ public struct AnalyticsChartsView: View {
                             .font(.caption)
                         }
                     }
-                    if !store.creditCards.isEmpty {
+                    if !store.activeCreditCards.isEmpty {
                         Text("Cartões de Crédito")
                             .font(.caption2.bold())
                             .foregroundStyle(.secondary)
                             .padding(.top, 4)
-                        ForEach(store.creditCards) { card in
+                        ForEach(store.activeCreditCards) { card in
                             Toggle("💳 \(card.name)", isOn: Binding(
                                 get: { filter.selectedCreditCardIds.contains(card.id) },
                                 set: { checked in

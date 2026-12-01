@@ -301,9 +301,9 @@ public enum MultidimensionalAnalyticsEngine {
             rawStart = cal.date(byAdding: .month, value: -11, to: anchorMonth) ?? anchorMonth
             rawEnd = store.endOfMonth(for: anchorMonth)
         case .allTime:
-            let minTxDate = store.transactions.map(\.date).min() ?? anchorMonth
+            let minTxDate = store.activeTransactions.map(\.date).min() ?? anchorMonth
             rawStart = store.startOfMonth(for: minTxDate)
-            let maxTxDate = store.transactions.map(\.date).max() ?? anchorMonth
+            let maxTxDate = store.activeTransactions.map(\.date).max() ?? anchorMonth
             rawEnd = store.endOfMonth(for: max(maxTxDate, anchorMonth))
         case .custom:
             let s = min(filter.customStartDate, filter.customEndDate)
@@ -362,7 +362,7 @@ public enum MultidimensionalAnalyticsEngine {
         filter: AnalyticsFilterState,
         store: FinancialDataStore
     ) -> [FinancialTransaction] {
-        store.transactions.filter { tx in
+        store.activeTransactions.filter { tx in
             guard tx.date >= range.start && tx.date <= range.end else { return false }
             guard store.isTransactionVisibleInCurrentScenario(tx) else { return false }
             guard !tx.ignoreInConsolidated,
@@ -641,7 +641,7 @@ public enum MultidimensionalAnalyticsEngine {
                 AnalyticsKPIItem(
                     id: "debt_contracts",
                     title: "Contratos Ativos",
-                    value: "\(store.contracts.filter { !$0.isSettled }.count)",
+                    value: "\(store.activeContracts.filter { !$0.isSettled }.count)",
                     subtitle: "\(store.activeDebts.count) acordo(s)/dívida(s) em aberto",
                     deltaPercent: nil,
                     deltaIsPositiveGood: false,
@@ -651,6 +651,52 @@ public enum MultidimensionalAnalyticsEngine {
             ]
 
         case .netWorth:
+            guard store.isActiveProfileMain else {
+                let walletBalance = store.totalCheckingBalanceNow
+                let avgMonthlyInc = range.months.isEmpty ? 0.0 : currentTxs.filter { $0.type == .income }.reduce(0.0) { $0 + normalizedAmountBRL(for: $1, filter: filter, store: store) } / Double(range.months.count)
+                return [
+                    AnalyticsKPIItem(
+                        id: "nw_total",
+                        title: "Patrimônio da Carteira",
+                        value: BRLFormatters.currency(walletBalance),
+                        subtitle: "Saldo isolado em \(store.activeProfile.name)",
+                        deltaPercent: nil,
+                        deltaIsPositiveGood: true,
+                        tintHex: walletBalance >= 0 ? "#10B981" : "#EF4444",
+                        icon: "crown.fill"
+                    ),
+                    AnalyticsKPIItem(
+                        id: "nw_assets",
+                        title: "Liquidez no Workspace",
+                        value: BRLFormatters.currency(walletBalance),
+                        subtitle: "Ativos globais ocultos no sub-ledger",
+                        deltaPercent: nil,
+                        deltaIsPositiveGood: true,
+                        tintHex: "#38BDF8",
+                        icon: "chart.bar.fill"
+                    ),
+                    AnalyticsKPIItem(
+                        id: "nw_liq",
+                        title: "Liquidez Imediata",
+                        value: "100.0%",
+                        subtitle: "Integralmente em conta interna",
+                        deltaPercent: nil,
+                        deltaIsPositiveGood: true,
+                        tintHex: "#10B981",
+                        icon: "drop.fill"
+                    ),
+                    AnalyticsKPIItem(
+                        id: "nw_inc",
+                        title: "Entrada Média / Mês",
+                        value: BRLFormatters.currency(avgMonthlyInc),
+                        subtitle: "Repasses e receitas no período",
+                        deltaPercent: nil,
+                        deltaIsPositiveGood: true,
+                        tintHex: "#6366F1",
+                        icon: "banknote.fill"
+                    )
+                ]
+            }
             let overview = store.netWorthOverview()
             return [
                 AnalyticsKPIItem(
@@ -1233,7 +1279,7 @@ public enum MultidimensionalAnalyticsEngine {
         filter: AnalyticsFilterState,
         store: FinancialDataStore
     ) -> [DebtInterestVsPrincipalPoint] {
-        let activeContracts = store.contracts.filter { !$0.isSettled }
+        let activeContracts = store.activeContracts.filter { !$0.isSettled }
         let avgInterestRatio: Double = {
             var totalPmt = 0.0
             var totalInt = 0.0
@@ -1284,7 +1330,7 @@ public enum MultidimensionalAnalyticsEngine {
     }
 
     public static func buildDeleverageCurve(store: FinancialDataStore) -> [DeleverageCurvePoint] {
-        let active = store.contracts.filter { !$0.isSettled }
+        let active = store.activeContracts.filter { !$0.isSettled }
         let startBalance = active.reduce(0.0) { $0 + store.currentOutstandingBalance(for: $1) }
         guard startBalance > 0.01 else { return [] }
 
@@ -1334,6 +1380,18 @@ public enum MultidimensionalAnalyticsEngine {
     // MARK: - Tab 5 Builders (Net Worth & Income)
 
     public static func buildNetWorthTimeline(store: FinancialDataStore) -> [NetWorthTimelinePoint] {
+        guard store.isActiveProfileMain else {
+            let walletBalance = store.totalCheckingBalanceNow
+            return [
+                NetWorthTimelinePoint(
+                    id: "nw_profile_now",
+                    label: "Atual",
+                    assetsBRL: walletBalance,
+                    liabilitiesNegativeBRL: 0.0,
+                    netWorthBRL: walletBalance
+                )
+            ]
+        }
         let sortedSnaps = store.netWorthSnapshots.sorted { $0.yearMonthKey < $1.yearMonthKey }
         if !sortedSnaps.isEmpty {
             return sortedSnaps.map { snap in
@@ -1393,9 +1451,9 @@ public enum MultidimensionalAnalyticsEngine {
 
     private static func selectedCreditCards(filter: AnalyticsFilterState, store: FinancialDataStore) -> [CreditCard] {
         if filter.selectedCreditCardIds.isEmpty {
-            return store.creditCards
+            return store.activeCreditCards
         }
-        return store.creditCards.filter { filter.selectedCreditCardIds.contains($0.id) }
+        return store.activeCreditCards.filter { filter.selectedCreditCardIds.contains($0.id) }
     }
 
     private static func sumAmount(

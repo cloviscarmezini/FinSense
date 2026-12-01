@@ -533,7 +533,7 @@ public final class FinancialDataStore: ObservableObject {
         byYM.reserveCapacity(24)
         byYear.reserveCapacity(4)
 
-        for tx in transactions {
+        for tx in activeTransactions {
             let comps = calendar.dateComponents([.year, .month], from: tx.date)
             if let y = comps.year, let m = comps.month {
                 let ymKey = y * 100 + m
@@ -5736,11 +5736,13 @@ public final class FinancialDataStore: ObservableObject {
     // MARK: - Debts Management (Aba Dívidas)
 
     public var activeDebts: [DebtItem] {
-        debts.filter { !$0.isPaid }
+        guard isActiveProfileMain else { return [] }
+        return debts.filter { !$0.isPaid }
     }
 
     public var paidDebts: [DebtItem] {
-        debts.filter { $0.isPaid }
+        guard isActiveProfileMain else { return [] }
+        return debts.filter { $0.isPaid }
     }
 
     public func addDebt(
@@ -5882,11 +5884,13 @@ public final class FinancialDataStore: ObservableObject {
     // MARK: - Loans (Empréstimos) & Financings (Financiamentos)
 
     public func activeContracts(for kind: CreditContractKind) -> [CreditContract] {
-        contracts.filter { $0.kind == kind && !$0.isSettled }
+        guard isActiveProfileMain else { return [] }
+        return contracts.filter { $0.kind == kind && !$0.isSettled }
     }
 
     public func settledContracts(for kind: CreditContractKind) -> [CreditContract] {
-        contracts.filter { $0.kind == kind && $0.isSettled }
+        guard isActiveProfileMain else { return [] }
+        return contracts.filter { $0.kind == kind && $0.isSettled }
     }
 
     /// Calcula quantas parcelas ocorreram no passado caso `startDate` seja anterior a `referenceDate`,
@@ -7943,11 +7947,17 @@ public final class FinancialDataStore: ObservableObject {
         let month = calendar.component(.month, from: monthReference)
         let targetKey = year * 100 + month
         let sanitizedAmount = max(0.0, estimatedAmount)
+        let currentProfileId = activeProfile.id
+        let fallbackMainId = mainProfileId
 
         if editScope == .onlyThisMonth {
             let candidates = provisions
                 .enumerated()
-                .filter { $0.element.categoryId == categoryId && $0.element.yearMonthKey <= targetKey }
+                .filter {
+                    ($0.element.profileId ?? fallbackMainId) == currentProfileId &&
+                    $0.element.categoryId == categoryId &&
+                    $0.element.yearMonthKey <= targetKey
+                }
                 .sorted { a, b in
                     if a.element.yearMonthKey == b.element.yearMonthKey {
                         return a.element.createdAt < b.element.createdAt
@@ -7982,7 +7992,8 @@ public final class FinancialDataStore: ObservableObject {
                     year: year,
                     month: month,
                     estimatedAmount: sanitizedAmount,
-                    repeatForFutureMonths: false
+                    repeatForFutureMonths: false,
+                    profileId: currentProfileId
                 )
                 provisions.append(singleMonthProvision)
             }
@@ -7991,8 +8002,12 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         // Escopo: .thisAndFutureMonths (atualiza modelo base daquele mês em diante)
-        provisions.removeAll { $0.categoryId == categoryId && $0.yearMonthKey > targetKey }
-        for idx in provisions.indices where provisions[idx].categoryId == categoryId {
+        provisions.removeAll {
+            ($0.profileId ?? fallbackMainId) == currentProfileId &&
+            $0.categoryId == categoryId &&
+            $0.yearMonthKey > targetKey
+        }
+        for idx in provisions.indices where (provisions[idx].profileId ?? fallbackMainId) == currentProfileId && provisions[idx].categoryId == categoryId {
             if var overrides = provisions[idx].monthlyOverrides {
                 overrides = overrides.filter { $0.key < targetKey }
                 provisions[idx].monthlyOverrides = overrides.isEmpty ? nil : overrides
@@ -8004,10 +8019,12 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         if let existingIndex = provisions.firstIndex(where: {
+            ($0.profileId ?? fallbackMainId) == currentProfileId &&
             $0.categoryId == categoryId && $0.year == year && $0.month == month
         }) {
             if sanitizedAmount <= 0 {
                 let hasPriorRecurring = provisions.contains {
+                    ($0.profileId ?? fallbackMainId) == currentProfileId &&
                     $0.categoryId == categoryId &&
                     $0.yearMonthKey < targetKey &&
                     $0.repeatForFutureMonths &&
@@ -8030,11 +8047,13 @@ public final class FinancialDataStore: ObservableObject {
                     year: year,
                     month: month,
                     estimatedAmount: sanitizedAmount,
-                    repeatForFutureMonths: repeatForFutureMonths
+                    repeatForFutureMonths: repeatForFutureMonths,
+                    profileId: currentProfileId
                 )
                 provisions.append(newProvision)
             } else {
                 let hasPriorRecurring = provisions.contains {
+                    ($0.profileId ?? fallbackMainId) == currentProfileId &&
                     $0.categoryId == categoryId &&
                     $0.yearMonthKey < targetKey &&
                     $0.repeatForFutureMonths &&
@@ -8046,7 +8065,8 @@ public final class FinancialDataStore: ObservableObject {
                         year: year,
                         month: month,
                         estimatedAmount: 0,
-                        repeatForFutureMonths: repeatForFutureMonths
+                        repeatForFutureMonths: repeatForFutureMonths,
+                        profileId: currentProfileId
                     )
                     provisions.append(stopper)
                 }
@@ -8054,7 +8074,7 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         save()
-        for prov in provisions where prov.categoryId == categoryId {
+        for prov in provisions where (prov.profileId ?? fallbackMainId) == currentProfileId && prov.categoryId == categoryId {
             cloudSyncService?.recordLocalMutation(entityName: "category_provisions", entityId: prov.id, operation: .upsert, entity: prov)
         }
     }
@@ -8071,18 +8091,24 @@ public final class FinancialDataStore: ObservableObject {
         let year = calendar.component(.year, from: monthReference)
         let month = calendar.component(.month, from: monthReference)
         let targetKey = year * 100 + month
+        let currentProfileId = activeProfile.id
+        let fallbackMainId = mainProfileId
 
         switch scope {
         case .allOccurrences:
-            let toDelete = provisions.filter { $0.categoryId == categoryId }
-            provisions.removeAll { $0.categoryId == categoryId }
+            let toDelete = provisions.filter { ($0.profileId ?? fallbackMainId) == currentProfileId && $0.categoryId == categoryId }
+            provisions.removeAll { ($0.profileId ?? fallbackMainId) == currentProfileId && $0.categoryId == categoryId }
             for p in toDelete {
                 cloudSyncService?.recordLocalMutation(entityName: "category_provisions", entityId: p.id, operation: .delete)
             }
         case .onlyThisMonth:
             let candidates = provisions
                 .enumerated()
-                .filter { $0.element.categoryId == categoryId && $0.element.yearMonthKey <= targetKey }
+                .filter {
+                    ($0.element.profileId ?? fallbackMainId) == currentProfileId &&
+                    $0.element.categoryId == categoryId &&
+                    $0.element.yearMonthKey <= targetKey
+                }
                 .sorted { a, b in
                     if a.element.yearMonthKey == b.element.yearMonthKey {
                         return a.element.createdAt < b.element.createdAt
@@ -8132,7 +8158,7 @@ public final class FinancialDataStore: ObservableObject {
         let targetMonth = calendar.component(.month, from: monthReference)
         let targetKey = targetYear * 100 + targetMonth
 
-        let candidates = provisions
+        let candidates = activeProvisions
             .filter { $0.categoryId == categoryId && $0.yearMonthKey <= targetKey }
             .sorted { a, b in
                 if a.yearMonthKey == b.yearMonthKey {
@@ -8233,11 +8259,13 @@ public final class FinancialDataStore: ObservableObject {
         }()
 
         if let existingSeriesId = seriesId,
-           categoryQuotas.contains(where: { $0.seriesId == existingSeriesId }) {
+           categoryQuotas.contains(where: { $0.seriesId == existingSeriesId && ($0.profileId ?? mainProfileId) == activeProfile.id }) {
+            let currentProfileId = activeProfile.id
+            let fallbackMainId = mainProfileId
             if editScope == .onlyThisMonth {
                 let candidates = categoryQuotas
                     .enumerated()
-                    .filter { $0.element.seriesId == existingSeriesId && $0.element.yearMonthKey <= targetKey }
+                    .filter { ($0.element.profileId ?? fallbackMainId) == currentProfileId && $0.element.seriesId == existingSeriesId && $0.element.yearMonthKey <= targetKey }
                     .sorted { a, b in
                         if a.element.yearMonthKey == b.element.yearMonthKey {
                             return a.element.createdAt < b.element.createdAt
@@ -8325,7 +8353,8 @@ public final class FinancialDataStore: ObservableObject {
                     estimatedUnitPrice: cleanPrice,
                     repeatForFutureMonths: repeatForFutureMonths,
                     quotaType: quotaType,
-                    linkedInvestmentId: linkedInvestmentId
+                    linkedInvestmentId: linkedInvestmentId,
+                    profileId: activeProfile.id
                 )
                 categoryQuotas.append(updatedFutureRule)
                 save()
@@ -8345,7 +8374,8 @@ public final class FinancialDataStore: ObservableObject {
             estimatedUnitPrice: cleanPrice,
             repeatForFutureMonths: repeatForFutureMonths,
             quotaType: quotaType,
-            linkedInvestmentId: linkedInvestmentId
+            linkedInvestmentId: linkedInvestmentId,
+            profileId: activeProfile.id
         )
         categoryQuotas.append(newRule)
         save()
@@ -8476,7 +8506,7 @@ public final class FinancialDataStore: ObservableObject {
         forCategory categoryId: UUID,
         in monthReference: Date
     ) -> [CategoryQuotaEnvelope] {
-        let rulesForCat = categoryQuotas.filter { $0.categoryId == categoryId }
+        let rulesForCat = activeCategoryQuotas.filter { $0.categoryId == categoryId }
         return quotaEnvelopes(from: rulesForCat, in: monthReference)
     }
 
@@ -8488,11 +8518,11 @@ public final class FinancialDataStore: ObservableObject {
             if let cached = cachedQuotaEnvelopesByYM[ymKey] {
                 return cached
             }
-            let computed = quotaEnvelopes(from: categoryQuotas, in: monthReference)
+            let computed = quotaEnvelopes(from: activeCategoryQuotas, in: monthReference)
             cachedQuotaEnvelopesByYM[ymKey] = computed
             return computed
         }
-        return quotaEnvelopes(from: categoryQuotas, in: monthReference)
+        return quotaEnvelopes(from: activeCategoryQuotas, in: monthReference)
     }
 
     /// Calcula os envelopes de cotas a partir de uma coleção de regras fornecida.
@@ -9165,8 +9195,8 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         let cutoff = endOfMonth(for: monthReference)
-        let initialAccountsSum = accounts.reduce(0.0) { $0 + convertToBRL($1.initialBalance, currencyCode: $1.currencyCode) }
-        let transactionsDelta = transactions
+        let initialAccountsSum = activeAccounts.reduce(0.0) { $0 + convertToBRL($1.initialBalance, currencyCode: $1.currencyCode) }
+        let transactionsDelta = activeTransactions
             .filter { tx in
                 guard !tx.ignoreInConsolidated else { return false }
                 guard !tx.isCreditCardExpense else { return false }
@@ -9175,7 +9205,7 @@ public final class FinancialDataStore: ObservableObject {
             }
             .reduce(0.0) { $0 + effectiveSignedTransactionAmountInBRL(for: $1) }
 
-        let consolidatedInvestmentsSum = investments
+        let consolidatedInvestmentsSum = activeInvestments
             .filter(\.showInConsolidated)
             .reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
 
@@ -9189,15 +9219,15 @@ public final class FinancialDataStore: ObservableObject {
     }
 
     public var totalCheckingBalanceNow: Double {
-        accounts.reduce(0.0) { $0 + convertToBRL(currentBalance(forAccount: $1.id), currencyCode: $1.currencyCode) }
+        activeAccounts.reduce(0.0) { $0 + convertToBRL(currentBalance(forAccount: $1.id), currencyCode: $1.currencyCode) }
     }
 
     public var totalInvestmentsBalance: Double {
-        investments.reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
+        activeInvestments.reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
     }
 
     public var consolidatedInvestmentsBalance: Double {
-        investments.filter(\.showInConsolidated).reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
+        activeInvestments.filter(\.showInConsolidated).reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
     }
 
     public var totalConsolidatedPatrimonyNow: Double {
@@ -9279,7 +9309,7 @@ public final class FinancialDataStore: ObservableObject {
     // MARK: - Comprehensive Dashboard Debt Breakdown
 
     public func buildComprehensiveDebtSummary(referenceDate: Date = Date(), isAnnual: Bool = false) -> ComprehensiveDebtSummary {
-        let currentPeriodUnpaid = transactions.filter { tx in
+        let currentPeriodUnpaid = activeTransactions.filter { tx in
             tx.type == .expense &&
             !tx.isPaid &&
             !tx.ignoreInConsolidated &&
@@ -9288,7 +9318,7 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         let endOfCurrentPeriod = isAnnual ? endOfYear(for: referenceDate) : endOfMonth(for: referenceDate)
-        let futureRegularUnpaid = transactions.filter { tx in
+        let futureRegularUnpaid = activeTransactions.filter { tx in
             tx.type == .expense &&
             !tx.isPaid &&
             !tx.ignoreInConsolidated &&
@@ -9453,7 +9483,7 @@ public final class FinancialDataStore: ObservableObject {
         let openFinancings = activeContracts(for: .financing)
         let loanIds = Set(openLoans.map(\.id))
         let financingIds = Set(openFinancings.map(\.id))
-        let debtIds = Set(debts.map(\.id))
+        let debtIds = Set((isActiveProfileMain ? debts : []).map(\.id))
 
         let endOfPeriod = isAnnual ? endOfYear(for: referenceDate) : endOfMonth(for: referenceDate)
 
