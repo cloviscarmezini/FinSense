@@ -75,6 +75,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general = "general"
     case llm = "llm"
     case accounts = "accounts"
+    case profiles = "profiles"
     case categories = "categories"
     case reconciliationRules = "reconciliationRules"
 
@@ -85,6 +86,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: return "Gerais"
         case .llm: return "Apple Intelligence"
         case .accounts: return "Contas"
+        case .profiles: return "Perfis"
         case .categories: return "Categorias"
         case .reconciliationRules: return "Regras"
         }
@@ -95,9 +97,74 @@ public enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: return "slider.horizontal.3"
         case .llm: return "brain.head.profile"
         case .accounts: return "building.columns.fill"
+        case .profiles: return "person.2.fill"
         case .categories: return "square.grid.2x2.fill"
         case .reconciliationRules: return "checklist.checked"
         }
+    }
+}
+
+public struct FinancialProfile: Identifiable, Codable, Hashable {
+    public var id: UUID
+    public var name: String
+    public var icon: String
+    public var accentColorHex: String
+    public var isMain: Bool
+    public var internalAccountId: UUID?
+    public var isArchived: Bool
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        icon: String = "person.fill",
+        accentColorHex: String = "#2DD4BF",
+        isMain: Bool = false,
+        internalAccountId: UUID? = nil,
+        isArchived: Bool = false,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.accentColorHex = accentColorHex
+        self.isMain = isMain
+        self.internalAccountId = internalAccountId
+        self.isArchived = isArchived
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, icon, accentColorHex, isMain, internalAccountId, isArchived, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        self.id = (try? c.decode(UUID.self, forKey: AnyKey("id"))) ?? UUID()
+        self.name = (try? c.decodeIfPresent(String.self, forKey: AnyKey("name"))) ?? ""
+        self.icon = (try? c.decodeIfPresent(String.self, forKey: AnyKey("icon"))) ?? "person.fill"
+        self.accentColorHex = (try? c.decodeIfPresent(String.self, forKey: AnyKey("accentColorHex")))
+            ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("accent_color_hex"))) ?? "#2DD4BF"
+        self.isMain = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("isMain")))
+            ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("is_main"))) ?? false
+        self.internalAccountId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("internalAccountId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("internal_account_id")))
+        self.isArchived = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("isArchived")))
+            ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("is_archived"))) ?? false
+        self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
+            ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(icon, forKey: .icon)
+        try c.encode(accentColorHex, forKey: .accentColorHex)
+        try c.encode(isMain, forKey: .isMain)
+        try c.encodeIfPresent(internalAccountId, forKey: .internalAccountId)
+        try c.encode(isArchived, forKey: .isArchived)
+        try c.encode(createdAt, forKey: .createdAt)
     }
 }
 
@@ -488,6 +555,7 @@ public struct BankAccount: Identifiable, Codable, Hashable {
     public var agency: String
     public var accountNumber: String
     public var currencyCode: String
+    public var profileId: UUID?
     public var createdAt: Date
 
     public init(
@@ -501,6 +569,7 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         agency: String = "",
         accountNumber: String = "",
         currencyCode: String = "BRL",
+        profileId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -513,11 +582,12 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         self.agency = agency
         self.accountNumber = accountNumber
         self.currencyCode = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "BRL" : currencyCode.uppercased()
+        self.profileId = profileId
         self.createdAt = createdAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, bankPresetId, customImagePath, iconSymbol, colorHex, initialBalance, agency, accountNumber, currencyCode, createdAt
+        case id, name, bankPresetId, customImagePath, iconSymbol, colorHex, initialBalance, agency, accountNumber, currencyCode, profileId, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -540,6 +610,8 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         let rawCur = (try? c.decodeIfPresent(String.self, forKey: AnyKey("currencyCode")))
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("currency_code"))) ?? "BRL"
         self.currencyCode = rawCur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "BRL" : rawCur.uppercased()
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
     }
@@ -556,6 +628,7 @@ public struct BankAccount: Identifiable, Codable, Hashable {
         try c.encode(agency, forKey: .agency)
         try c.encode(accountNumber, forKey: .accountNumber)
         try c.encode(currencyCode, forKey: .currencyCode)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 }
@@ -839,6 +912,7 @@ public enum TransactionOrigin: String, Codable, CaseIterable, Identifiable, Hash
     case internalTransfer
     case creditCardInvoicePayment
     case reimbursementReceipt
+    case profileTransfer
 
     public var id: String { rawValue }
 }
@@ -889,6 +963,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
     public var linkedReimbursementTransactionId: UUID?
     public var currencyCode: String?
     public var exchangeRateToBRL: Double?
+    public var profileId: UUID?
+    public var targetProfileId: UUID?
+    public var linkedProfileTransactionId: UUID?
     public var createdAt: Date
 
     public init(
@@ -937,6 +1014,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         linkedReimbursementTransactionId: UUID? = nil,
         currencyCode: String? = nil,
         exchangeRateToBRL: Double? = nil,
+        profileId: UUID? = nil,
+        targetProfileId: UUID? = nil,
+        linkedProfileTransactionId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -969,7 +1049,7 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         self.creditCardInvoiceYearMonthKey = creditCardInvoiceYearMonthKey
         self.creditCardInvoiceId = creditCardInvoiceId
         self.transactionOrigin = transactionOrigin
-        self.linkedEntityID = linkedEntityID ?? linkedContractId ?? linkedInvestmentId ?? linkedDebtId ?? linkedQuotaId ?? creditCardInvoiceId ?? linkedReimbursementTransactionId
+        self.linkedEntityID = linkedEntityID ?? linkedContractId ?? linkedInvestmentId ?? linkedDebtId ?? linkedQuotaId ?? creditCardInvoiceId ?? linkedReimbursementTransactionId ?? linkedProfileTransactionId
         self.baseInstallmentRegisteredAmount = baseInstallmentRegisteredAmount.map { abs($0) }
         self.projectedInstallmentCorrectionAmount = projectedInstallmentCorrectionAmount
         self.confirmedRealInterestCorrectionAmount = confirmedRealInterestCorrectionAmount
@@ -984,6 +1064,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         self.linkedReimbursementTransactionId = linkedReimbursementTransactionId
         self.currencyCode = currencyCode
         self.exchangeRateToBRL = exchangeRateToBRL
+        self.profileId = profileId
+        self.targetProfileId = targetProfileId
+        self.linkedProfileTransactionId = linkedProfileTransactionId
         self.createdAt = createdAt
     }
 
@@ -1020,6 +1103,7 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         case needsReview, sourceApp, isReimbursable, reimbursableDebtor, reimbursableAmount
         case reimbursementExpectedDate, reimbursementReceivedAmount, isReimbursementSettled
         case linkedReimbursementTransactionId, currencyCode, exchangeRateToBRL
+        case profileId, targetProfileId, linkedProfileTransactionId
         case createdAt
     }
 
@@ -1110,6 +1194,12 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("currency_code")))
         self.exchangeRateToBRL = (try? c.decodeIfPresent(Double.self, forKey: AnyKey("exchangeRateToBRL")))
             ?? (try? c.decodeIfPresent(Double.self, forKey: AnyKey("exchange_rate_to_brl")))
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
+        self.targetProfileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("targetProfileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("target_profile_id")))
+        self.linkedProfileTransactionId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linkedProfileTransactionId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linked_profile_transaction_id")))
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
     }
@@ -1161,6 +1251,9 @@ public struct FinancialTransaction: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(linkedReimbursementTransactionId, forKey: .linkedReimbursementTransactionId)
         try c.encodeIfPresent(currencyCode, forKey: .currencyCode)
         try c.encodeIfPresent(exchangeRateToBRL, forKey: .exchangeRateToBRL)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
+        try c.encodeIfPresent(targetProfileId, forKey: .targetProfileId)
+        try c.encodeIfPresent(linkedProfileTransactionId, forKey: .linkedProfileTransactionId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 
@@ -2802,6 +2895,7 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
     public var repeatForFutureMonths: Bool
     public var monthlyOverrides: [Int: Double]?
     public var excludedYearMonthKeys: Set<Int>?
+    public var profileId: UUID?
     public var createdAt: Date
 
     public init(
@@ -2813,6 +2907,7 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         repeatForFutureMonths: Bool = true,
         monthlyOverrides: [Int: Double]? = nil,
         excludedYearMonthKeys: Set<Int>? = nil,
+        profileId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -2823,6 +2918,7 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         self.repeatForFutureMonths = repeatForFutureMonths
         self.monthlyOverrides = monthlyOverrides
         self.excludedYearMonthKeys = excludedYearMonthKeys
+        self.profileId = profileId
         self.createdAt = createdAt
     }
 
@@ -2896,6 +2992,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
     public var excludedYearMonthKeys: Set<Int>?
     public var quotaType: QuotaType
     public var linkedInvestmentId: UUID?
+    public var profileId: UUID?
     public var createdAt: Date
 
     public init(
@@ -2913,6 +3010,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         excludedYearMonthKeys: Set<Int>? = nil,
         quotaType: QuotaType = .expense,
         linkedInvestmentId: UUID? = nil,
+        profileId: UUID? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -2929,12 +3027,13 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         self.excludedYearMonthKeys = excludedYearMonthKeys
         self.quotaType = quotaType
         self.linkedInvestmentId = linkedInvestmentId
+        self.profileId = profileId
         self.createdAt = createdAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, seriesId, categoryId, name, iconSymbol, year, month, plannedQuantity, estimatedUnitPrice
-        case repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, quotaType, linkedInvestmentId, createdAt
+        case repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, quotaType, linkedInvestmentId, profileId, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -2969,6 +3068,8 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
 
         self.linkedInvestmentId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linkedInvestmentId")))
             ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("linked_investment_id")))
+        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
+            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
 
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
@@ -2990,6 +3091,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
         try c.encode(quotaType.rawValue, forKey: .quotaType)
         try c.encodeIfPresent(linkedInvestmentId, forKey: .linkedInvestmentId)
+        try c.encodeIfPresent(profileId, forKey: .profileId)
         try c.encode(createdAt, forKey: .createdAt)
     }
 

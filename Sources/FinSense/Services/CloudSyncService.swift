@@ -803,6 +803,7 @@ public final class CloudSyncService: ObservableObject {
         if appliedChangesCount == 0, let deltas = response.deltas {
             applyDeltasToLocalStore(deltas, tombstones: response.tombstones ?? [], into: store)
         } else {
+            _ = store.migrateLegacyDataToMainProfileIfNeeded()
             store.save()
         }
     }
@@ -1001,6 +1002,7 @@ public final class CloudSyncService: ObservableObject {
             }
         }
 
+        _ = store.migrateLegacyDataToMainProfileIfNeeded()
         store.save()
     }
 

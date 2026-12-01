@@ -43,6 +43,8 @@ public struct SettingsView: View {
                 LLMConfigurationSectionView(store: store, llmService: llmService)
             case .accounts:
                 AccountsManagementSectionView(store: store)
+            case .profiles:
+                AccountsManagementSectionView(store: store)
             case .categories:
                 CategoriesManagementSectionView(store: store)
             case .reconciliationRules:

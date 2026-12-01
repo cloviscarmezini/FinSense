@@ -28,6 +28,7 @@ public struct FinancialDatabaseSnapshot: Codable {
     public var incomeSources: [IncomeSource]?
     public var netWorthSnapshots: [NetWorthSnapshot]?
     public var fireScenarios: [FIREPlanScenario]?
+    public var profiles: [FinancialProfile]?
     public var assets: [ExportedAssetFile]?
     public var llmConfig: LLMConfiguration
     public var chatHistory: [ChatMessage]
@@ -57,6 +58,7 @@ public struct FinancialDatabaseSnapshot: Codable {
         incomeSources: [IncomeSource]? = [],
         netWorthSnapshots: [NetWorthSnapshot]? = [],
         fireScenarios: [FIREPlanScenario]? = [],
+        profiles: [FinancialProfile]? = nil,
         assets: [ExportedAssetFile]? = nil,
         llmConfig: LLMConfiguration = LLMConfiguration(),
         chatHistory: [ChatMessage] = [],
@@ -85,6 +87,7 @@ public struct FinancialDatabaseSnapshot: Codable {
         self.incomeSources = incomeSources
         self.netWorthSnapshots = netWorthSnapshots
         self.fireScenarios = fireScenarios
+        self.profiles = profiles
         self.assets = assets
         self.llmConfig = llmConfig
         self.chatHistory = chatHistory
@@ -455,6 +458,17 @@ public final class FinancialDataStore: ObservableObject {
     @Published public var fireScenarios: [FIREPlanScenario] = [] {
         didSet { invalidateDerivedCaches() }
     }
+    @Published public var profiles: [FinancialProfile] = [] {
+        didSet { invalidateDerivedCaches() }
+    }
+    @Published public var activeProfileId: UUID = UUID() {
+        didSet {
+            if persistsActiveProfileToUserDefaults {
+                UserDefaults.standard.set(activeProfileId.uuidString, forKey: activeProfileDefaultsKey)
+            }
+            invalidateDerivedCaches()
+        }
+    }
     @Published public var llmConfig: LLMConfiguration = LLMConfiguration()
     @Published public var chatHistory: [ChatMessage] = []
     @Published public var isAffordabilityModeFocused: Bool = false
@@ -473,6 +487,10 @@ public final class FinancialDataStore: ObservableObject {
     // MARK: - Caches Derivados O(1) em Memória (Invalidados Automaticamente a Cada Mutação)
 
     private var isBatchLoading: Bool = false
+    private var persistsActiveProfileToUserDefaults: Bool = true
+    private var activeProfileDefaultsKey: String {
+        "FinSense.activeProfileId.\(persistenceEnvironment.rawValue)"
+    }
     private var cachedCategoriesById: [UUID: CategoryItem]? = nil
     private var cachedAccountsById: [UUID: BankAccount]? = nil
     private var cachedCreditCardsById: [UUID: CreditCard]? = nil
@@ -571,6 +589,12 @@ public final class FinancialDataStore: ObservableObject {
         seedStatementOnFirstLaunch: Bool = false
     ) {
         self.persistenceEnvironment = environment
+        self.persistsActiveProfileToUserDefaults = (customDirectory == nil)
+        if customDirectory == nil,
+           let savedRaw = UserDefaults.standard.string(forKey: "FinSense.activeProfileId.\(environment.rawValue)"),
+           let savedUUID = UUID(uuidString: savedRaw) {
+            self.activeProfileId = savedUUID
+        }
         if let customDirectory {
             self.storageDirectory = customDirectory
             self.databaseFileURL = customDirectory.appendingPathComponent(environment.databaseFileName)
@@ -650,6 +674,7 @@ public final class FinancialDataStore: ObservableObject {
             self.incomeSources = decoded.incomeSources ?? []
             self.netWorthSnapshots = decoded.netWorthSnapshots ?? []
             self.fireScenarios = decoded.fireScenarios ?? []
+            self.profiles = decoded.profiles ?? []
             self.llmConfig = decoded.llmConfig
             self.chatHistory = decoded.chatHistory
             self.hasSeededInitialStatement = decoded.hasSeededInitialStatement
@@ -657,6 +682,9 @@ public final class FinancialDataStore: ObservableObject {
             // Migrar e garantir categoria "Aportes e investimentos" para depósitos e cotas de investimento
             let aporteCatId = self.investmentDepositCategoryId()
             var mutatedData = false
+            if migrateLegacyDataToMainProfileIfNeeded() {
+                mutatedData = true
+            }
             for i in 0..<self.transactions.count {
                 if self.transactions[i].transactionOrigin == .investmentDeposit && self.transactions[i].categoryId != aporteCatId {
                     self.transactions[i].categoryId = aporteCatId
@@ -708,6 +736,7 @@ public final class FinancialDataStore: ObservableObject {
             self.incomeSources = []
             self.netWorthSnapshots = []
             self.fireScenarios = []
+            self.profiles = []
             self.llmConfig = LLMConfiguration()
             self.chatHistory = [
                 ChatMessage(
@@ -721,8 +750,109 @@ public final class FinancialDataStore: ObservableObject {
                 self.debts = Self.buildDefaultSampleDebts()
                 seedAttachedItauStatementIfNeeded()
             }
+            _ = migrateLegacyDataToMainProfileIfNeeded()
             save()
         }
+    }
+
+    /// Garante a existência do Perfil Principal (`isMain = true`) e atribui `profileId = mainProfile.id`
+    /// a todas as contas, transações, previsões e cotas legadas que ainda estejam sem perfil.
+    @discardableResult
+    public func migrateLegacyDataToMainProfileIfNeeded() -> Bool {
+        var mutated = false
+
+        // 1. Garantir exatamente um perfil principal
+        if let firstMainIdx = profiles.firstIndex(where: { $0.isMain }) {
+            for idx in profiles.indices where idx != firstMainIdx && profiles[idx].isMain {
+                profiles[idx].isMain = false
+                mutated = true
+            }
+            if profiles[firstMainIdx].isArchived {
+                profiles[firstMainIdx].isArchived = false
+                mutated = true
+            }
+        } else {
+            let main = FinancialProfile(
+                name: "Casa",
+                icon: "house.fill",
+                accentColorHex: "#2DD4BF",
+                isMain: true,
+                internalAccountId: nil,
+                isArchived: false
+            )
+            profiles.insert(main, at: 0)
+            mutated = true
+        }
+
+        let mainId = profiles.first(where: { $0.isMain })?.id ?? profiles[0].id
+
+        // 2. Garantir que todo perfil secundário ativo possua uma Carteira Interna válida (sem criar transações automáticas)
+        for idx in profiles.indices where !profiles[idx].isMain && !profiles[idx].isArchived {
+            let walletExists: Bool = {
+                guard let wId = profiles[idx].internalAccountId else { return false }
+                return accounts.contains(where: { $0.id == wId })
+            }()
+            if !walletExists {
+                let wallet = BankAccount(
+                    name: "Carteira \(profiles[idx].name)",
+                    bankPresetId: nil,
+                    customImagePath: nil,
+                    iconSymbol: "wallet.bifold.fill",
+                    colorHex: profiles[idx].accentColorHex,
+                    initialBalance: 0.0,
+                    currencyCode: "BRL",
+                    profileId: profiles[idx].id
+                )
+                accounts.append(wallet)
+                profiles[idx].internalAccountId = wallet.id
+                mutated = true
+            } else if let wId = profiles[idx].internalAccountId,
+                      let accIdx = accounts.firstIndex(where: { $0.id == wId }),
+                      accounts[accIdx].profileId != profiles[idx].id {
+                accounts[accIdx].profileId = profiles[idx].id
+                mutated = true
+            }
+        }
+
+        // 3. Migrar contas legadas sem profileId para o Perfil Principal
+        var accountProfileById: [UUID: UUID] = [:]
+        for idx in accounts.indices {
+            if accounts[idx].profileId == nil {
+                accounts[idx].profileId = mainId
+                mutated = true
+            }
+            accountProfileById[accounts[idx].id] = accounts[idx].profileId ?? mainId
+        }
+
+        // 4. Migrar transações legadas sem profileId (herdando da conta vinculada ou do Perfil Principal)
+        for idx in transactions.indices {
+            if transactions[idx].profileId == nil {
+                transactions[idx].profileId = accountProfileById[transactions[idx].accountId] ?? mainId
+                mutated = true
+            }
+        }
+
+        // 5. Migrar previsões e cotas legadas sem profileId
+        for idx in provisions.indices {
+            if provisions[idx].profileId == nil {
+                provisions[idx].profileId = mainId
+                mutated = true
+            }
+        }
+        for idx in categoryQuotas.indices {
+            if categoryQuotas[idx].profileId == nil {
+                categoryQuotas[idx].profileId = mainId
+                mutated = true
+            }
+        }
+
+        // 6. Validar perfil ativo
+        let isValidActive = profiles.contains { $0.id == activeProfileId && !$0.isArchived }
+        if !isValidActive {
+            activeProfileId = mainId
+        }
+
+        return mutated
     }
 
     public func save() {
@@ -750,6 +880,7 @@ public final class FinancialDataStore: ObservableObject {
             incomeSources: incomeSources,
             netWorthSnapshots: netWorthSnapshots,
             fireScenarios: fireScenarios,
+            profiles: profiles,
             llmConfig: llmConfig,
             chatHistory: chatHistory,
             hasSeededInitialStatement: hasSeededInitialStatement
@@ -912,6 +1043,7 @@ public final class FinancialDataStore: ObservableObject {
                 )
             ]
         }
+        _ = migrateLegacyDataToMainProfileIfNeeded()
         save()
         cloudSyncService?.resetSyncState()
     }
@@ -999,6 +1131,7 @@ public final class FinancialDataStore: ObservableObject {
             incomeSources: incomeSources,
             netWorthSnapshots: netWorthSnapshots,
             fireScenarios: fireScenarios,
+            profiles: profiles,
             assets: collectExportableAssets(),
             llmConfig: LLMConfiguration(),
             chatHistory: [],
@@ -1058,6 +1191,7 @@ public final class FinancialDataStore: ObservableObject {
             incomeSources: targets.contains(.incomeSources) ? incomeSources : [],
             netWorthSnapshots: targets.contains(.netWorthAndAssets) ? netWorthSnapshots : [],
             fireScenarios: targets.contains(.fireScenarios) ? fireScenarios : [],
+            profiles: (targets.contains(.accounts) || targets.contains(.transactions)) ? profiles : nil,
             assets: targets.contains(.assets) ? collectExportableAssets() : nil,
             llmConfig: LLMConfiguration(),
             chatHistory: [],
@@ -1640,6 +1774,19 @@ public final class FinancialDataStore: ObservableObject {
 
         // 2. Índices de Contas e Importação de Contas
         onProgress?(0.25, "Validando e importando contas bancárias...")
+        if let importedProfiles = snapshot.profiles,
+           (selectedTargets.contains(.accounts) || selectedTargets.contains(.transactions)) {
+            var existingProfileIds = Set(profiles.map(\.id))
+            let hasMainAlready = profiles.contains(where: \.isMain)
+            for srcProfile in importedProfiles where !existingProfileIds.contains(srcProfile.id) {
+                var newProfile = srcProfile
+                if hasMainAlready && newProfile.isMain {
+                    newProfile.isMain = false
+                }
+                profiles.append(newProfile)
+                existingProfileIds.insert(newProfile.id)
+            }
+        }
         let sourceAccountsById = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0) })
         var accountIdMap: [UUID: UUID] = [:]
         var existingAccById = Set(accounts.map(\.id))
@@ -2334,6 +2481,7 @@ public final class FinancialDataStore: ObservableObject {
             }
         }
         if res.totalImportedItems > 0 || res.autoCreatedDependenciesCount > 0 || importedPlansCount > 0 {
+            _ = migrateLegacyDataToMainProfileIfNeeded()
             save()
             cloudSyncService?.enqueueAllLocalData()
             if cloudSyncService?.isAutoSyncEnabled == true {
@@ -4510,7 +4658,7 @@ public final class FinancialDataStore: ObservableObject {
                 cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[origIdx].id, operation: .upsert, entity: transactions[origIdx])
             }
 
-        case .standard, .quotaAllocation, .internalTransfer:
+        case .standard, .quotaAllocation, .internalTransfer, .profileTransfer:
             break
         }
     }
