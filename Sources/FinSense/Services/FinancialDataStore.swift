@@ -8579,7 +8579,7 @@ public final class FinancialDataStore: ObservableObject {
 
             guard effectiveQty > 0 && effectiveUnitPrice > 0 else { continue }
 
-            let redemptionTxs = transactions.filter { tx in
+            let redemptionTxs = activeTransactions.filter { tx in
                 guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
                 if tx.linkedQuotaId == seriesId {
                     if let quotaMonthKey = tx.linkedQuotaYearMonthKey {
@@ -9777,8 +9777,8 @@ public final class FinancialDataStore: ObservableObject {
         let currentAccountBalanceNow = totalCheckingBalanceNow
 
         let cutoffDate: Date = isAnnual ? endOfYear(for: referenceDate) : endOfMonth(for: referenceDate)
-        let initialAccountsSum = accounts.reduce(0.0) { $0 + convertToBRL($1.initialBalance, currencyCode: $1.currencyCode) }
-        let transactionsDelta = transactions
+        let initialAccountsSum = activeAccounts.reduce(0.0) { $0 + convertToBRL($1.initialBalance, currencyCode: $1.currencyCode) }
+        let transactionsDelta = activeTransactions
             .filter { tx in
                 guard !tx.ignoreInConsolidated else { return false }
                 guard !tx.isCreditCardExpense else { return false }
@@ -9786,7 +9786,7 @@ public final class FinancialDataStore: ObservableObject {
                 return isClosed ? tx.isPaid : true
             }
             .reduce(0.0) { $0 + effectiveSignedTransactionAmountInBRL(for: $1) }
-        let consolidatedInvestmentsSum = investments
+        let consolidatedInvestmentsSum = activeInvestments
             .filter(\.showInConsolidated)
             .reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
 

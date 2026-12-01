@@ -263,6 +263,40 @@ final class ProfileWorkspacesTests: XCTestCase {
         XCTAssertTrue(store.transactions.isEmpty)
     }
 
+    // MARK: - 7. Saldo Previsto do Fim do Mês isolado por perfil
+
+    func testProjectedMonthEndBalanceIsIsolatedPerProfile() {
+        let store = makeIsolatedStore()
+        let refDate = date(year: 2026, month: 12, day: 5)
+        store.simulatedCurrentDate = refDate
+        store.selectedMonth = refDate
+
+        let globalAcc = BankAccount(name: "Global", initialBalance: 5_000.0, profileId: store.mainProfileId)
+        store.accounts.append(globalAcc)
+        let catId = store.fallbackCategoryId(for: .expense)
+        let clovis = store.createSecondaryProfile(name: "Clovis")
+        let wallet = store.internalWalletAccount(for: clovis.id)!
+
+        let globalKPI = store.buildUnifiedFinancialKPISummary(referenceDate: refDate, isAnnual: false)
+        XCTAssertEqual(globalKPI.balanceIfAllBudgetsConsumed, 5_000.0, accuracy: 0.01)
+
+        store.switchActiveProfile(to: clovis.id)
+        let emptyKPI = store.buildUnifiedFinancialKPISummary(referenceDate: refDate, isAnnual: false)
+        XCTAssertEqual(emptyKPI.balanceIfAllBudgetsConsumed, 0.0, accuracy: 0.01)
+        XCTAssertEqual(emptyKPI.projectedAccountBalance, 0.0, accuracy: 0.01)
+
+        _ = store.createTransaction(
+            name: "Gasto Perfil", amount: 300.0, date: refDate, type: .expense, isPaid: true,
+            categoryId: catId, accountId: wallet.id, referenceNow: refDate, profileId: clovis.id
+        )
+        let kpi = store.buildUnifiedFinancialKPISummary(referenceDate: refDate, isAnnual: false)
+        XCTAssertEqual(kpi.balanceIfAllBudgetsConsumed, -300.0, accuracy: 0.01)
+
+        store.switchActiveProfile(to: store.mainProfileId)
+        let globalAfter = store.buildUnifiedFinancialKPISummary(referenceDate: refDate, isAnnual: false)
+        XCTAssertEqual(globalAfter.balanceIfAllBudgetsConsumed, 5_000.0, accuracy: 0.01)
+    }
+
     // MARK: - 6. Migração Legada Segura & Exportação/Importação
 
     func testLegacyMigrationAndFullArchiveRoundTripPreserveProfiles() throws {
