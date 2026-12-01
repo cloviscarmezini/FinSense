@@ -83,8 +83,36 @@ public struct DashboardView: View {
 
                     Spacer()
 
-                    // Single Primary CTA Menu (+ Novo)
-                    Menu {
+                    HStack(spacing: 10) {
+                        // Botão Secundário Glass ("Posso Comprar?") à esquerda do CTA primário (+ Novo)
+                        Button {
+                            store.openAffordabilitySimulatorChat()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bag.badge.questionmark")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(colorScheme == .dark ? Color(hex: "#A5B4FC") : FinSenseTheme.indigo)
+                                Text("Posso Comprar?")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : .primary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.75)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Simular viabilidade de compra ou colar link de produto na IA Local")
+
+                        // Single Primary CTA Menu (+ Novo)
+                        Menu {
                         Button {
                             showCreateExpenseSheet = true
                         } label: {
@@ -136,6 +164,7 @@ public struct DashboardView: View {
                     )
                     .shadow(color: FinSenseTheme.indigo.opacity(0.24), radius: 6, x: 0, y: 2)
                     .fixedSize()
+                    }
                 }
 
                 // MARK: - Alertas Contextuais (Central de Insights ML em pílula sutil)

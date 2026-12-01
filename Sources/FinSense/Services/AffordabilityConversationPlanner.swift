@@ -237,8 +237,6 @@ public enum AffordabilityConversationPlanner {
         hasRecentReport: Bool
     ) -> ParsedAffordabilityInput {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let norm = normalize(trimmed)
-
         let explicitModeTag = trimmed.contains("[MODO:POSSO_COMPRAR]")
         let cleanText = trimmed.replacingOccurrences(of: "[MODO:POSSO_COMPRAR]", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         let normClean = normalize(cleanText)

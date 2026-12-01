@@ -13,12 +13,12 @@ public struct AIChatSheetView: View {
     @State private var pulseAnimation: Bool = false
 
     private let suggestedPrompts: [String] = [
+        "Posso comprar um notebook de R$ 4.500 em 10x?",
         "Qual é o panorama completo das minhas contas, investimentos, dívidas e contratos?",
         "Se eu continuar gastando no ritmo deste mês, ao final do mês terei quanto?",
         "Analise meu plano de amortização atual e me diga quanto estou economizando de juros",
         "Onde posso cortar gastos variáveis para sobrar mais dinheiro todo mês?",
-        "Analise meus próximos 12 meses e diga se há risco de caixa negativo",
-        "Quais são minhas maiores categorias de despesa nos últimos meses?"
+        "Analise meus próximos 12 meses e diga se há risco de caixa negativo"
     ]
 
     public init(store: FinancialDataStore, llmService: LocalLLMService) {
@@ -263,7 +263,9 @@ public struct AIChatSheetView: View {
             // Input Bar
             HStack(spacing: 10) {
                 BorderedTextField(
-                    placeholder: "Converse abertamente: pergunte sobre contratos, planejamento, projeções, gastos ou dívidas...",
+                    placeholder: store.isAffordabilityModeFocused
+                        ? "Posso comprar isso? Descreva o item + valor ou cole o link do produto..."
+                        : "Converse abertamente: pergunte se pode comprar algo, cole um link, ou consulte contratos e caixa...",
                     text: $inputPrompt,
                     onCommit: {
                         sendQuestion()
@@ -300,6 +302,9 @@ public struct AIChatSheetView: View {
             }
             llmService.activateBuiltInAppleIntelligenceIfNeeded(in: store)
             llmService.prewarmAppleIntelligence(store: store)
+        }
+        .onDisappear {
+            store.isAffordabilityModeFocused = false
         }
         .onChange(of: llmService.shouldCloseChatSheet) { _, shouldClose in
             if shouldClose {
@@ -549,6 +554,13 @@ public struct AIChatSheetView: View {
                         )
                     }
 
+                    if let report = msg.affordabilityReport {
+                        AffordabilityVerdictBentoCardView(report: report) {
+                            inputPrompt = "Lançar compra recomendada"
+                            sendQuestion()
+                        }
+                    }
+
                     Text(LocalizedStringKey(msg.content))
                         .font(.system(size: 13.5))
                         .textSelection(.enabled)
@@ -557,6 +569,14 @@ public struct AIChatSheetView: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(Color.primary.opacity(0.05))
                         )
+
+                    if let draft = msg.affordabilityDraft {
+                        AffordabilityLaunchConfirmationCardView(
+                            store: store,
+                            messageId: msg.id,
+                            initialDraft: draft
+                        )
+                    }
 
                     if let followUps = msg.suggestedFollowUps, !followUps.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
