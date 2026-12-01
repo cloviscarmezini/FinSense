@@ -234,16 +234,30 @@ public struct InvestmentsView: View {
 
                 Spacer()
 
-                // Toggle Exibir no Consolidado a qualquer momento
-                Toggle(isOn: Binding(
-                    get: { item.showInConsolidated },
-                    set: { _ in store.toggleInvestmentConsolidated(item.id) }
-                )) {
-                    Text("Exibir no consolidado")
-                        .font(.caption.weight(.medium))
+                // Toggles de consolidação visual vs. contabilização em projeções
+                VStack(alignment: .trailing, spacing: 6) {
+                    Toggle(isOn: Binding(
+                        get: { item.showInConsolidated },
+                        set: { _ in store.toggleInvestmentConsolidated(item.id) }
+                    )) {
+                        Text("Exibir no consolidado")
+                            .font(.caption.weight(.medium))
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                    Toggle(isOn: Binding(
+                        get: { item.countsInProjectedCalculations },
+                        set: { _ in store.toggleInvestmentIncludedInCalculations(item.id) }
+                    )) {
+                        Text("Contabilizar nos cálculos")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(!item.showInConsolidated && item.countsInProjectedCalculations ? Color(hex: "#38BDF8") : .primary)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("Quando ativo com o consolidado oculto, não soma no Saldo Consolidado, mas continua entrando no Saldo Previsto (31/XX) e projeções.")
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
             }
 
             if !item.notes.isEmpty {
@@ -324,6 +338,7 @@ public struct CreateInvestmentSheet: View {
     @State private var investmentAccountId: UUID = UUID()
     @State private var initialBalanceText: String = ""
     @State private var showInConsolidated: Bool = true
+    @State private var includeInCalculations: Bool = true
     @State private var iconSymbol: String = "chart.line.uptrend.xyaxis"
     @State private var colorHex: String = "#10B981"
     @State private var currencyCode: String = "BRL"
@@ -381,6 +396,17 @@ public struct CreateInvestmentSheet: View {
                         text: $initialBalanceText
                     )
                     Toggle("Exibir no consolidado geral", isOn: $showInConsolidated)
+                        .onChange(of: showInConsolidated) { _, newValue in
+                            if newValue {
+                                includeInCalculations = true
+                            }
+                        }
+                    Toggle("Contabilizar nos cálculos (Saldo em 31/XX)", isOn: $includeInCalculations)
+                        .onChange(of: includeInCalculations) { _, newValue in
+                            if !newValue {
+                                showInConsolidated = false
+                            }
+                        }
                 }
 
                 Section("Cor e Observações") {
@@ -435,6 +461,7 @@ public struct CreateInvestmentSheet: View {
                         investmentAccountId: investmentAccountId,
                         initialBalance: initBal,
                         showInConsolidated: showInConsolidated,
+                        includeInCalculations: includeInCalculations,
                         iconSymbol: iconSymbol,
                         colorHex: colorHex,
                         notes: notes,
@@ -813,14 +840,27 @@ public struct InvestmentDetailView: View {
 
                         Spacer()
 
-                        Toggle(isOn: Binding(
-                            get: { inv.showInConsolidated },
-                            set: { _ in store.toggleInvestmentConsolidated(inv.id) }
-                        )) {
-                            Text("Exibir no consolidado")
-                                .font(.subheadline.weight(.medium))
+                        VStack(alignment: .trailing, spacing: 6) {
+                            Toggle(isOn: Binding(
+                                get: { inv.showInConsolidated },
+                                set: { _ in store.toggleInvestmentConsolidated(inv.id) }
+                            )) {
+                                Text("Exibir no consolidado")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .toggleStyle(.switch)
+
+                            Toggle(isOn: Binding(
+                                get: { inv.countsInProjectedCalculations },
+                                set: { _ in store.toggleInvestmentIncludedInCalculations(inv.id) }
+                            )) {
+                                Text("Contabilizar nos cálculos")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(!inv.showInConsolidated && inv.countsInProjectedCalculations ? Color(hex: "#38BDF8") : .primary)
+                            }
+                            .toggleStyle(.switch)
+                            .help("Quando ativo com o consolidado oculto, não soma no Saldo Consolidado, mas segue contabilizando em projeções como Saldo em 31/XX.")
                         }
-                        .toggleStyle(.switch)
 
                         Divider().frame(height: 32)
 

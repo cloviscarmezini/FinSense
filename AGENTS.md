@@ -214,6 +214,12 @@ FinSense (macOS App)
   - Seletor dropdown no topo da sidebar (`ProfileSwitcherMenuView`, com atalhos `⌥⌘1`–`⌥⌘9`), pílula contextual (`ProfileContextPillView` exibindo `● Perfil: <Nome>`) nos cabeçalhos de telas quando em workspace secundário e sidebar enxuta exibindo apenas `Dashboard`, `Transações`, `Gráficos & Analytics` e `Configurações` nos perfis secundários.
   - Gestão de perfis (criar, editar ícone/cor, arquivar/reativar) disponível em **Configurações → Perfis** (`ProfilesManagementSectionView`).
 
+### 2.15. Investimentos: Exibição no Consolidado vs. Contabilização nos Cálculos
+- **`InvestmentItem.showInConsolidated` vs. `includeInCalculations` (`countsInProjectedCalculations`):**
+  - **Exibir no consolidado (`showInConsolidated`):** controla se o saldo do investimento aparece no **Saldo Consolidado** exibido na sidebar (`totalConsolidatedPatrimonyNow` / `consolidatedInvestmentsBalance`).
+  - **Contabilizar nos cálculos (`includeInCalculations`):** permite ocultar o investimento do Saldo Consolidado (`showInConsolidated = false`), mas mantê-lo contabilizado nas projeções de caixa (`"Saldo em 31/XX"`, `buildUnifiedFinancialKPISummary`, `accumulatedConsolidatedBalance` e `expectedMonthEndCashBalance`), evitando dupla contagem em resgates futuros agendados.
+  - Ativar `showInConsolidated` habilita automaticamente `includeInCalculations`; desativar `includeInCalculations` desativa também `showInConsolidated`. Na decodificação de JSONs legados sem `includeInCalculations`, o campo assume o mesmo valor de `showInConsolidated`.
+
 ---
 
 ## 3. Guia de Arquivos e Estrutura de Código

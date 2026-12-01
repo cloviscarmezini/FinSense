@@ -520,4 +520,65 @@ final class EvolutionFeaturesTests: XCTestCase {
         XCTAssertEqual(decodedDeltas.reconciliationRules?.count, 1)
         XCTAssertEqual(decodedDeltas.fireScenarios?.count, 1)
     }
+
+    func testInvestmentHiddenFromConsolidatedStillCountsInProjectedCalculationsAndLegacyDecode() throws {
+        let store = makeIsolatedStore()
+        let cal = Calendar.current
+        let refDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 12))!
+        store.simulatedCurrentDate = refDate
+        store.selectedMonth = refDate
+
+        let acc = BankAccount(name: "Conta Principal", initialBalance: 1_000.0)
+        store.accounts = [acc]
+
+        // Investimento oculto do Saldo Consolidado, mas contabilizado nos cálculos (ex: Saldo em 31/12)
+        store.addInvestment(
+            name: "Reserva Oculta",
+            groupName: "Reserva",
+            investmentAccountId: acc.id,
+            initialBalance: 2_500.0,
+            showInConsolidated: false,
+            includeInCalculations: true
+        )
+
+        // 1. Oculto do Saldo Consolidado (Sidebar / Patrimônio Consolidado)
+        XCTAssertEqual(store.consolidatedInvestmentsBalance, 0.0, accuracy: 0.01)
+        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 1_000.0, accuracy: 0.01)
+
+        // 2. Contabilizado no Saldo Previsto para 31/XX e projeções
+        let kpi = store.buildUnifiedFinancialKPISummary(referenceDate: refDate, isAnnual: false, referenceNow: refDate)
+        XCTAssertEqual(kpi.projectedAccountBalance, 3_500.0, accuracy: 0.01)
+        XCTAssertEqual(kpi.balanceIfAllBudgetsConsumed, 3_500.0, accuracy: 0.01)
+        XCTAssertEqual(store.accumulatedConsolidatedBalance(throughMonth: refDate), 3_500.0, accuracy: 0.01)
+
+        // 3. Ao desligar "Contabilizar nos cálculos", sai também das projeções
+        let invId = store.investments[0].id
+        store.toggleInvestmentIncludedInCalculations(invId)
+        XCTAssertFalse(store.investments[0].showInConsolidated)
+        XCTAssertFalse(store.investments[0].includeInCalculations)
+        let kpiExcluded = store.buildUnifiedFinancialKPISummary(referenceDate: refDate, isAnnual: false, referenceNow: refDate)
+        XCTAssertEqual(kpiExcluded.projectedAccountBalance, 1_000.0, accuracy: 0.01)
+        XCTAssertEqual(store.accumulatedConsolidatedBalance(throughMonth: refDate), 1_000.0, accuracy: 0.01)
+
+        // 4. Ao ligar "Exibir no consolidado", ativa automaticamente ambos
+        store.toggleInvestmentConsolidated(invId)
+        XCTAssertTrue(store.investments[0].showInConsolidated)
+        XCTAssertTrue(store.investments[0].includeInCalculations)
+        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 3_500.0, accuracy: 0.01)
+
+        // 5. Compatibilidade retroativa JSON legado sem `includeInCalculations`
+        let legacyJSON = """
+        {
+          "id": "\(UUID().uuidString)",
+          "name": "Legado",
+          "groupName": "CDB",
+          "investmentAccountId": "\(acc.id.uuidString)",
+          "balance": 500.0,
+          "showInConsolidated": false
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(InvestmentItem.self, from: legacyJSON)
+        XCTAssertFalse(decodedLegacy.showInConsolidated)
+        XCTAssertFalse(decodedLegacy.includeInCalculations)
+    }
 }

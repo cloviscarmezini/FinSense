@@ -5240,6 +5240,7 @@ public final class FinancialDataStore: ObservableObject {
         investmentAccountId: UUID,
         initialBalance: Double = 0.0,
         showInConsolidated: Bool = true,
+        includeInCalculations: Bool? = nil,
         iconSymbol: String = "chart.line.uptrend.xyaxis",
         colorHex: String = "#10B981",
         notes: String = "",
@@ -5251,6 +5252,7 @@ public final class FinancialDataStore: ObservableObject {
             investmentAccountId: investmentAccountId,
             balance: max(initialBalance, 0),
             showInConsolidated: showInConsolidated,
+            includeInCalculations: includeInCalculations,
             iconSymbol: iconSymbol,
             colorHex: colorHex,
             notes: notes,
@@ -5264,23 +5266,37 @@ public final class FinancialDataStore: ObservableObject {
     public func toggleInvestmentConsolidated(_ investmentId: UUID) {
         if let idx = investments.firstIndex(where: { $0.id == investmentId }) {
             investments[idx].showInConsolidated.toggle()
-            let isConsolidated = investments[idx].showInConsolidated
-            let today = calendar.startOfDay(for: Date())
-
-            // Sincroniza transações previstas de resgate futuro:
-            // Se o investimento agora está no consolidado, marcação (ignoreInConsolidated = true) para evitar duplicidade.
-            // Se agora não está no consolidado, passa a ser exibido nos dashboards e transações (ignoreInConsolidated = false).
-            for txIdx in transactions.indices {
-                if transactions[txIdx].linkedInvestmentId == investmentId,
-                   transactions[txIdx].transactionOrigin == .investmentRedemption,
-                   calendar.startOfDay(for: transactions[txIdx].date) > today {
-                    transactions[txIdx].ignoreInConsolidated = isConsolidated
-                    cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[txIdx].id, operation: .upsert, entity: transactions[txIdx])
-                }
+            if investments[idx].showInConsolidated {
+                investments[idx].includeInCalculations = true
             }
-
+            syncInvestmentFutureRedemptionsVisibility(for: investments[idx])
             save()
             cloudSyncService?.recordLocalMutation(entityName: "investment_items", entityId: investmentId, operation: .upsert, entity: investments[idx])
+        }
+    }
+
+    public func toggleInvestmentIncludedInCalculations(_ investmentId: UUID) {
+        if let idx = investments.firstIndex(where: { $0.id == investmentId }) {
+            investments[idx].includeInCalculations.toggle()
+            if !investments[idx].includeInCalculations {
+                investments[idx].showInConsolidated = false
+            }
+            syncInvestmentFutureRedemptionsVisibility(for: investments[idx])
+            save()
+            cloudSyncService?.recordLocalMutation(entityName: "investment_items", entityId: investmentId, operation: .upsert, entity: investments[idx])
+        }
+    }
+
+    private func syncInvestmentFutureRedemptionsVisibility(for investment: InvestmentItem) {
+        let today = calendar.startOfDay(for: Date())
+        let countsInCalculations = investment.countsInProjectedCalculations
+        for txIdx in transactions.indices {
+            if transactions[txIdx].linkedInvestmentId == investment.id,
+               transactions[txIdx].transactionOrigin == .investmentRedemption,
+               calendar.startOfDay(for: transactions[txIdx].date) > today {
+                transactions[txIdx].ignoreInConsolidated = countsInCalculations
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[txIdx].id, operation: .upsert, entity: transactions[txIdx])
+            }
         }
     }
 
@@ -5347,7 +5363,7 @@ public final class FinancialDataStore: ObservableObject {
         // (ignoreInConsolidated = true) para evitar duplicidade com o saldo do investimento.
         let ignoreInConsolidated: Bool = {
             if movementType == .withdrawal && isFuture {
-                return investments[idx].showInConsolidated
+                return investments[idx].countsInProjectedCalculations
             }
             return false
         }()
@@ -7085,7 +7101,7 @@ public final class FinancialDataStore: ObservableObject {
         let isClosed = isMonthPriorToCurrent(monthDate)
         let initialAccountsSum = accounts.reduce(0.0) { $0 + $1.initialBalance }
         let consolidatedInvestmentsSum = investments
-            .filter(\.showInConsolidated)
+            .filter(\.countsInProjectedCalculations)
             .reduce(0.0) { $0 + $1.balance }
 
         let shadowedByDraft = draftProjection?.shadowedInstallmentTransactionIds ?? []
@@ -9206,7 +9222,7 @@ public final class FinancialDataStore: ObservableObject {
             .reduce(0.0) { $0 + effectiveSignedTransactionAmountInBRL(for: $1) }
 
         let consolidatedInvestmentsSum = activeInvestments
-            .filter(\.showInConsolidated)
+            .filter(\.countsInProjectedCalculations)
             .reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
 
         let remainingProvisions = includeProjectedUnpaid ? accumulatedRemainingProvisions(throughMonth: monthReference) : 0.0
@@ -9787,7 +9803,7 @@ public final class FinancialDataStore: ObservableObject {
             }
             .reduce(0.0) { $0 + effectiveSignedTransactionAmountInBRL(for: $1) }
         let consolidatedInvestmentsSum = activeInvestments
-            .filter(\.showInConsolidated)
+            .filter(\.countsInProjectedCalculations)
             .reduce(0.0) { $0 + convertToBRL($1.balance, currencyCode: $1.currencyCode) }
 
         let projectedAccountBalance = initialAccountsSum + transactionsDelta + consolidatedInvestmentsSum

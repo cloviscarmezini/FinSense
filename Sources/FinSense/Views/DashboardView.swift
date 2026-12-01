@@ -591,6 +591,15 @@ public struct DashboardView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
+                                    if !inv.showInConsolidated && inv.countsInProjectedCalculations {
+                                        Text("Nos cálculos")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(Color(hex: "#38BDF8"))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Color(hex: "#38BDF8").opacity(0.14)))
+                                            .help("Oculto do Saldo Consolidado, mas contabilizado no Saldo Previsto.")
+                                    }
                                     Toggle("Consolidar", isOn: Binding(
                                         get: { inv.showInConsolidated },
                                         set: { _ in store.toggleInvestmentConsolidated(inv.id) }
