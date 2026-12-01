@@ -554,4 +554,27 @@ final class PlanningInsightsAndIntraMonthTests: XCTestCase {
         XCTAssertEqual(novNoCardAlert.cutoffTransactionIds, Set([novTx2.id]))
         XCTAssertEqual(novNoCardAlert.recoveryTransactionIds, Set([novRec1.id]))
     }
+
+    func testIntraMonthAlertSummaryGroupsSameDayDeficits() {
+        let store = makeIsolatedStore()
+        let account = BankAccount(name: "Conta", initialBalance: 100.0)
+        store.accounts = [account]
+        let expCat = store.fallbackCategoryId(for: .expense)
+        let refNow = date(year: 2026, month: 12, day: 1)
+
+        // Saldo inicial 100.0; no dia 05/12 saem 105.32 (falta 5.32) e depois 90.04 (falta +90.04) -> total 95.36 no dia 05/12
+        let tx1 = FinancialTransaction(name: "Conta 1", amount: 105.32, date: date(year: 2026, month: 12, day: 5), type: .expense, isPaid: false, categoryId: expCat, accountId: account.id)
+        let tx2 = FinancialTransaction(name: "Conta 2", amount: 90.04, date: date(year: 2026, month: 12, day: 5), type: .expense, isPaid: false, categoryId: expCat, accountId: account.id)
+        let tx3 = FinancialTransaction(name: "Conta 3", amount: 40.00, date: date(year: 2026, month: 12, day: 12), type: .expense, isPaid: false, categoryId: expCat, accountId: account.id)
+        store.transactions = [tx1, tx2, tx3]
+        store.invalidateDerivedCaches()
+
+        let analysis = store.buildIntraMonthCashFlowAnalysis(for: date(year: 2026, month: 12, day: 1), referenceNow: refNow)
+        XCTAssertEqual(analysis.alertLevel, .confirmedDeficit)
+        XCTAssertEqual(analysis.alertableOccasions.count, 3)
+        XCTAssertEqual(
+            analysis.alertSummaryText,
+            "Faltarão \(BRLFormatters.currency(95.36)) no dia 05/12 e \(BRLFormatters.currency(40.00)) no dia 12/12"
+        )
+    }
 }

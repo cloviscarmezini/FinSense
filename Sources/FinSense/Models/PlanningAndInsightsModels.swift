@@ -130,8 +130,18 @@ public struct IntraMonthCashFlowAnalysis: Hashable, Sendable {
                 }
                 return "Faltarão \(missingStr) durante o mês"
             }
-            let parts = alertableOccasions.map { occ in
-                "\(BRLFormatters.currency(occ.deficitAmount)) no dia \(occ.dayMonthLabel)"
+            var groupedByDay: [(dayMonthLabel: String, totalDeficit: Double)] = []
+            var indexByDay: [String: Int] = [:]
+            for occ in alertableOccasions {
+                if let idx = indexByDay[occ.dayMonthLabel] {
+                    groupedByDay[idx].totalDeficit += occ.deficitAmount
+                } else {
+                    indexByDay[occ.dayMonthLabel] = groupedByDay.count
+                    groupedByDay.append((dayMonthLabel: occ.dayMonthLabel, totalDeficit: occ.deficitAmount))
+                }
+            }
+            let parts = groupedByDay.map { group in
+                "\(BRLFormatters.currency(group.totalDeficit)) no dia \(group.dayMonthLabel)"
             }
             if parts.count == 1 {
                 return "Faltarão \(parts[0])"

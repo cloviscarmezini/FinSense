@@ -1540,7 +1540,7 @@ private struct TransactionRowCardView: View {
                             if tx.isCreditCardInvoicePayment { return FinSenseTheme.indigo }
                             if isPayoffPlannedAmort { return FinSenseTheme.emerald }
                             if isPlannedAmort { return FinSenseTheme.indigo }
-                            return tx.type == .expense ? FinSenseTheme.cyan : FinSenseTheme.emerald
+                            return tx.type == .expense ? FinSenseTheme.cyan : FinSenseTheme.amber
                         }()
 
                         HStack(spacing: 5) {
@@ -1552,13 +1552,13 @@ private struct TransactionRowCardView: View {
                         .padding(.vertical, 5)
                         .background(
                             Capsule()
-                                .fill(buttonTint.opacity(tx.isPaid ? 0.12 : 0.14))
+                                .fill(buttonTint.opacity(tx.isPaid ? 0.10 : 0.16))
                                 .overlay(
                                     Capsule()
-                                        .strokeBorder(tx.isPaid ? Color.clear : buttonTint.opacity(0.35), lineWidth: 0.75)
+                                        .strokeBorder(tx.isPaid ? Color.clear : buttonTint.opacity(0.45), lineWidth: 0.9)
                                 )
                         )
-                        .foregroundStyle(buttonTint)
+                        .foregroundStyle(tx.isPaid ? buttonTint.opacity(0.85) : buttonTint)
                     }
                     .buttonStyle(.plain)
                     .disabled(isShadowed)
