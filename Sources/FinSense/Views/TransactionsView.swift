@@ -630,12 +630,12 @@ public struct TransactionsView: View {
 
                     Picker("Conta", selection: $selectedAccountFilter) {
                         Text("Todas Contas").tag(UUID?.none)
-                        ForEach(store.accounts) { acc in
+                        ForEach(store.activeAccounts) { acc in
                             Text(acc.name).tag(UUID?.some(acc.id))
                         }
-                        if !store.creditCards.isEmpty {
+                        if !store.activeCreditCards.isEmpty {
                             Divider()
-                            ForEach(store.creditCards) { card in
+                            ForEach(store.activeCreditCards) { card in
                                 Text("💳 \(card.name)").tag(UUID?.some(card.id))
                             }
                         }
@@ -971,6 +971,10 @@ public struct TransactionsView: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             Text(bulkPaymentAlertMessage)
+        }
+        .onChange(of: store.activeProfileId) { _, _ in
+            selectedAccountFilter = nil
+            selectedTransactionIds.removeAll()
         }
     }
 
@@ -1724,6 +1728,11 @@ public struct TransactionEditorSheet: View {
     @State private var installmentsOrMonthsCount: Int = 2
     @State private var recurrenceFrequency: RecurrenceFrequency = .monthly
 
+    // Repasse Bidirecional entre Perfis (Global ↔ Perfil Secundário)
+    @State private var isProfileTransferEnabled: Bool = false
+    @State private var selectedTargetProfileId: UUID? = nil
+    @State private var selectedGlobalReturnAccountId: UUID? = nil
+
     @State private var showEmbeddedStatementImporter: Bool = false
     @State private var showRemoveAttachmentConfirmation: Bool = false
     @State private var pendingSeriesUpdateTransaction: FinancialTransaction? = nil
@@ -1748,7 +1757,10 @@ public struct TransactionEditorSheet: View {
     }
 
     public var body: some View {
-        let availableModes = TransactionRecurrenceMode.availableModes(for: type)
+        let baseModes = TransactionRecurrenceMode.availableModes(for: type)
+        let availableModes = (existingTransaction == nil && isProfileTransferEnabled)
+            ? baseModes.filter { $0 != .installment }
+            : baseModes
 
         VStack(alignment: .leading, spacing: 18) {
             // Top bar
@@ -1838,7 +1850,7 @@ public struct TransactionEditorSheet: View {
                         }
                     }
 
-                    if type == .expense && !store.creditCards.isEmpty {
+                    if type == .expense && store.isActiveProfileMain && !store.activeCreditCards.isEmpty {
                         Picker("Meio de Pagamento", selection: $paymentMethodIsCard) {
                             Text("Conta Bancária / Dinheiro").tag(false)
                             Text("Cartão de Crédito").tag(true)
@@ -1846,9 +1858,9 @@ public struct TransactionEditorSheet: View {
                         .pickerStyle(.segmented)
                     }
 
-                    if paymentMethodIsCard && type == .expense && !store.creditCards.isEmpty {
+                    if paymentMethodIsCard && type == .expense && store.isActiveProfileMain && !store.activeCreditCards.isEmpty {
                         Picker("Cartão de Crédito", selection: $selectedCreditCardId) {
-                            ForEach(store.creditCards) { card in
+                            ForEach(store.activeCreditCards) { card in
                                 Text("💳 \(card.name) (Disp: \(BRLFormatters.currency(store.availableLimit(for: card.id))))")
                                     .tag(UUID?.some(card.id))
                             }
@@ -1895,7 +1907,7 @@ public struct TransactionEditorSheet: View {
                             .padding(8)
                             .background(RoundedRectangle(cornerRadius: 8).fill(Color(hex: card.colorHex).opacity(0.08)))
                         }
-                    } else if store.accounts.isEmpty {
+                    } else if store.activeAccounts.isEmpty {
                         HStack {
                             Text("Nenhuma conta cadastrada.")
                                 .font(.caption)
@@ -1911,8 +1923,68 @@ public struct TransactionEditorSheet: View {
                         }
                     } else {
                         Picker("Conta Bancária", selection: $accountId) {
-                            ForEach(store.accounts) { acc in
+                            ForEach(store.activeAccounts) { acc in
                                 Text(acc.name).tag(acc.id)
+                            }
+                        }
+                    }
+
+                    if let existing = existingTransaction, existing.transactionOrigin == .profileTransfer {
+                        let partnerProfileName = store.profile(for: existing.targetProfileId)?.name ?? "Outro Perfil"
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.left.arrow.right.circle.fill")
+                                .foregroundStyle(FinSenseTheme.indigo)
+                            Text("Repasse vinculado com \(partnerProfileName): edições de valor, data, categoria ou status sincronizam automaticamente.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    } else if existingTransaction == nil && type == .expense && !paymentMethodIsCard {
+                        if store.isActiveProfileMain && !store.secondaryProfiles.isEmpty {
+                            Toggle("Destinar a um Perfil", isOn: $isProfileTransferEnabled)
+                                .onChange(of: isProfileTransferEnabled) { _, enabled in
+                                    if enabled && recurrenceMode == .installment {
+                                        recurrenceMode = .single
+                                    }
+                                    if selectedTargetProfileId == nil {
+                                        selectedTargetProfileId = store.secondaryProfiles.first?.id
+                                    }
+                                }
+
+                            if isProfileTransferEnabled {
+                                Picker("Perfil de Destino", selection: $selectedTargetProfileId) {
+                                    ForEach(store.secondaryProfiles) { prof in
+                                        Label(prof.name, systemImage: prof.icon)
+                                            .tag(UUID?.some(prof.id))
+                                    }
+                                }
+                                Text("Lança despesa aqui (impacta orçamento) e espelha receita na Carteira Interna do perfil escolhido. Quando pendente, aparece como Previsto no destino.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if !store.isActiveProfileMain {
+                            let globalAccounts = store.accounts.filter { ($0.profileId ?? store.mainProfileId) == store.mainProfileId }
+                            if !globalAccounts.isEmpty {
+                                Toggle("Devolver para Global (\(store.mainProfile.name))", isOn: $isProfileTransferEnabled)
+                                    .onChange(of: isProfileTransferEnabled) { _, enabled in
+                                        if enabled && recurrenceMode == .installment {
+                                            recurrenceMode = .single
+                                        }
+                                        if selectedGlobalReturnAccountId == nil {
+                                            selectedGlobalReturnAccountId = globalAccounts.first?.id
+                                        }
+                                    }
+
+                                if isProfileTransferEnabled {
+                                    Picker("Conta de Destino (\(store.mainProfile.name))", selection: $selectedGlobalReturnAccountId) {
+                                        ForEach(globalAccounts) { acc in
+                                            Text(acc.name).tag(UUID?.some(acc.id))
+                                        }
+                                    }
+                                    Text("Debita a carteira interna deste perfil e credita atomicamente a conta selecionada em \(store.mainProfile.name).")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -2119,8 +2191,8 @@ public struct TransactionEditorSheet: View {
                     invoiceManuallySelected = true
                 } else {
                     paymentMethodIsCard = false
-                    selectedCreditCardId = store.creditCards.first?.id
-                    if let firstCard = store.creditCards.first {
+                    selectedCreditCardId = store.activeCreditCards.first?.id
+                    if let firstCard = store.activeCreditCards.first {
                         selectedCreditCardInvoiceKey = store.defaultCreditCardInvoiceKey(forPurchaseDate: existing.date, card: firstCard)
                     }
                     invoiceManuallySelected = false
@@ -2142,15 +2214,26 @@ public struct TransactionEditorSheet: View {
                 date = defaultDate
                 isPaid = !store.isDateInFuture(defaultDate)
                 categoryId = store.fallbackCategoryId(for: type)
-                accountId = store.accounts.first?.id ?? UUID()
-                if let initCardId = initialCreditCardId, let card = store.creditCard(for: initCardId) {
+                if !store.isActiveProfileMain,
+                   let wallet = store.internalWalletAccount(for: store.activeProfile.id) {
+                    accountId = wallet.id
+                } else {
+                    accountId = store.activeAccounts.first?.id ?? UUID()
+                }
+                selectedTargetProfileId = store.secondaryProfiles.first?.id
+                selectedGlobalReturnAccountId = store.accounts.first {
+                    ($0.profileId ?? store.mainProfileId) == store.mainProfileId
+                }?.id
+                if store.isActiveProfileMain,
+                   let initCardId = initialCreditCardId,
+                   let card = store.creditCard(for: initCardId) {
                     paymentMethodIsCard = true
                     selectedCreditCardId = initCardId
                     selectedCreditCardInvoiceKey = store.defaultCreditCardInvoiceKey(forPurchaseDate: defaultDate, card: card)
                 } else {
                     paymentMethodIsCard = false
-                    selectedCreditCardId = store.creditCards.first?.id
-                    if let firstCard = store.creditCards.first {
+                    selectedCreditCardId = store.activeCreditCards.first?.id
+                    if let firstCard = store.activeCreditCards.first {
                         selectedCreditCardInvoiceKey = store.defaultCreditCardInvoiceKey(forPurchaseDate: defaultDate, card: firstCard)
                     }
                 }
@@ -2231,7 +2314,7 @@ public struct TransactionEditorSheet: View {
                 return
             }
         } else {
-            guard !store.accounts.isEmpty else {
+            guard !store.activeAccounts.isEmpty else {
                 validationError = "Cadastre pelo menos uma conta bancária em Configurações → Contas antes de lançar transações."
                 return
             }
@@ -2298,6 +2381,59 @@ public struct TransactionEditorSheet: View {
             }
         } else {
             let effectiveDate = (!isCardExpense && isPaid && store.isDateInFuture(date, referenceNow: now)) ? now : date
+            let cleanDetails = details.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if isProfileTransferEnabled && !isCardExpense && type == .expense {
+                if store.isActiveProfileMain {
+                    guard let targetProfileId = selectedTargetProfileId else {
+                        validationError = "Selecione o perfil de destino para realizar o repasse."
+                        return
+                    }
+                    _ = store.createProfileTransfer(
+                        fromSourceProfileId: store.activeProfile.id,
+                        toTargetProfileId: targetProfileId,
+                        name: trimmedName,
+                        details: cleanDetails,
+                        amount: parsedAmount,
+                        date: effectiveDate,
+                        firstOccurrencePaid: effectivePaid,
+                        categoryId: categoryId,
+                        sourceAccountId: effectiveAccountId,
+                        recurrenceMode: recurrenceMode,
+                        recurrenceFrequency: recurrenceFrequency,
+                        installmentsOrMonthsCount: installmentsOrMonthsCount,
+                        ignoreInConsolidated: ignoreInConsolidated,
+                        currencyCode: currencyCode,
+                        referenceNow: now
+                    )
+                    dismiss()
+                    return
+                } else {
+                    guard let globalAccountId = selectedGlobalReturnAccountId else {
+                        validationError = "Selecione a conta global de destino para devolver o saldo."
+                        return
+                    }
+                    _ = store.createReturnToGlobalTransfer(
+                        fromProfileId: store.activeProfile.id,
+                        toGlobalAccountId: globalAccountId,
+                        name: trimmedName,
+                        details: cleanDetails,
+                        amount: parsedAmount,
+                        date: effectiveDate,
+                        firstOccurrencePaid: effectivePaid,
+                        categoryId: categoryId,
+                        recurrenceMode: recurrenceMode,
+                        recurrenceFrequency: recurrenceFrequency,
+                        installmentsOrMonthsCount: installmentsOrMonthsCount,
+                        ignoreInConsolidated: ignoreInConsolidated,
+                        currencyCode: currencyCode,
+                        referenceNow: now
+                    )
+                    dismiss()
+                    return
+                }
+            }
+
             let resolvedCardInvoiceKey: Int? = {
                 guard isCardExpense, let chosenCardId = effectiveCardId, let card = store.creditCard(for: chosenCardId) else {
                     return nil
@@ -2306,7 +2442,7 @@ public struct TransactionEditorSheet: View {
             }()
             store.createExtendedTransaction(
                 name: trimmedName,
-                details: details.trimmingCharacters(in: .whitespacesAndNewlines),
+                details: cleanDetails,
                 amount: parsedAmount,
                 date: effectiveDate,
                 type: type,
@@ -2406,12 +2542,12 @@ public struct StatementImportSheet: View {
                 }
 
                 Picker("Conta / Cartão Destino", selection: $selectedAccountId) {
-                    ForEach(store.accounts) { acc in
+                    ForEach(store.activeAccounts) { acc in
                         Text(acc.name).tag(acc.id)
                     }
-                    if !store.creditCards.isEmpty {
+                    if !store.activeCreditCards.isEmpty {
                         Divider()
-                        ForEach(store.creditCards) { card in
+                        ForEach(store.activeCreditCards) { card in
                             Text("💳 \(card.name)").tag(card.id)
                         }
                     }
@@ -2701,7 +2837,7 @@ public struct StatementImportSheet: View {
                 Spacer()
 
                 Button {
-                    guard !store.accounts.isEmpty || !store.creditCards.isEmpty else {
+                    guard !store.activeAccounts.isEmpty || !store.activeCreditCards.isEmpty else {
                         importSummaryMessage = "Atenção: Cadastre pelo menos uma conta bancária ou cartão em Configurações → Contas antes de importar transações."
                         return
                     }
@@ -2726,10 +2862,15 @@ public struct StatementImportSheet: View {
         .padding(22)
         .frame(width: 900, height: 620)
         .onAppear {
-            selectedAccountId = store.accounts.first(where: { $0.bankPresetId == "itau" })?.id
-                ?? store.accounts.first?.id
-                ?? store.creditCards.first?.id
-                ?? UUID()
+            if !store.isActiveProfileMain,
+               let wallet = store.internalWalletAccount(for: store.activeProfile.id) {
+                selectedAccountId = wallet.id
+            } else {
+                selectedAccountId = store.activeAccounts.first(where: { $0.bankPresetId == "itau" })?.id
+                    ?? store.activeAccounts.first?.id
+                    ?? store.activeCreditCards.first?.id
+                    ?? UUID()
+            }
         }
         .sheet(item: $editingParsedItem) { itemToEdit in
             ParsedTransactionItemEditorSheet(

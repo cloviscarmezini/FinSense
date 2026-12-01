@@ -323,3 +323,220 @@ public struct ProfileFormSheet: View {
         }
     }
 }
+
+// MARK: - Profiles Management Section in SettingsView
+
+public struct ProfilesManagementSectionView: View {
+    @ObservedObject public var store: FinancialDataStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var showCreateSheet: Bool = false
+    @State private var editingProfile: FinancialProfile? = nil
+    @State private var profilePendingArchive: FinancialProfile? = nil
+
+    public init(store: FinancialDataStore) {
+        self.store = store
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Perfis Financeiros Isolados (Workspaces)")
+                        .font(.title3.bold())
+                    Text("Separe despesas pessoais, viagens ou projetos em sub-ledgers independentes com repasses bidirecionais para o perfil principal.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    showCreateSheet = true
+                } label: {
+                    Label("Novo Perfil", systemImage: "person.badge.plus")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            // Perfil Principal (Global)
+            let main = store.mainProfile
+            profileRowCard(
+                profile: main,
+                subtitle: "Workspace Principal (Global) • Contas, Cartões, Investimentos e Contratos",
+                balanceText: nil,
+                canArchive: false
+            )
+
+            // Perfis Secundários Ativos
+            if store.secondaryProfiles.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "person.2.circle")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.secondary)
+                    Text("Nenhum perfil secundário criado")
+                        .font(.headline)
+                    Text("Crie um perfil secundário para gerenciar um orçamento isolado com Carteira Interna própria e repasses vinculados.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+                .bentoCard(padding: 16)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Perfis Secundários Ativos")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    ForEach(store.secondaryProfiles) { prof in
+                        let wallet = store.internalWalletAccount(for: prof.id)
+                        let bal = wallet.map { store.currentBalance(forAccount: $0.id) } ?? 0.0
+                        profileRowCard(
+                            profile: prof,
+                            subtitle: wallet.map { "Carteira Interna: \($0.name)" } ?? "Carteira Interna isolada",
+                            balanceText: BRLFormatters.currency(bal),
+                            canArchive: true
+                        )
+                    }
+                }
+            }
+
+            if !store.archivedSecondaryProfiles.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Perfis Arquivados")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    ForEach(store.archivedSecondaryProfiles) { prof in
+                        HStack(spacing: 12) {
+                            Image(systemName: prof.icon)
+                                .foregroundStyle(Color(hex: prof.accentColorHex))
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Color(hex: prof.accentColorHex).opacity(0.14)))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(prof.name)
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Arquivado • Histórico preservado")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Reativar") {
+                                store.unarchiveProfile(prof.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .bentoCard(padding: 12)
+                    }
+                }
+            }
+
+            Spacer()
+        }
+        .sheet(isPresented: $showCreateSheet) {
+            ProfileFormSheet(store: store)
+        }
+        .sheet(item: $editingProfile) { prof in
+            ProfileFormSheet(store: store, existingProfile: prof)
+        }
+        .alert("Arquivar Perfil?", isPresented: Binding(
+            get: { profilePendingArchive != nil },
+            set: { if !$0 { profilePendingArchive = nil } }
+        )) {
+            Button("Cancelar", role: .cancel) { profilePendingArchive = nil }
+            Button("Arquivar", role: .destructive) {
+                if let target = profilePendingArchive {
+                    store.archiveProfile(target.id)
+                }
+                profilePendingArchive = nil
+            }
+        } message: {
+            if let target = profilePendingArchive {
+                Text("O perfil \"\(target.name)\" será ocultado do seletor, mas todo o histórico de transações e repasses permanecerá preservado.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func profileRowCard(
+        profile: FinancialProfile,
+        subtitle: String,
+        balanceText: String?,
+        canArchive: Bool
+    ) -> some View {
+        let accent = Color(hex: profile.accentColorHex)
+        let isActive = store.activeProfile.id == profile.id
+
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                    .frame(width: 40, height: 40)
+                Image(systemName: profile.icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(profile.name)
+                        .font(.subheadline.weight(.bold))
+                    if isActive {
+                        Text("ATIVO")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(accent.opacity(0.16)))
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if let balanceText {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Saldo na Carteira")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(balanceText)
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(FinSenseTheme.emerald)
+                }
+                .padding(.trailing, 8)
+            }
+
+            if !isActive {
+                Button("Acessar") {
+                    store.switchActiveProfile(to: profile.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            Button {
+                editingProfile = profile
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Editar perfil")
+
+            if canArchive {
+                Button(role: .destructive) {
+                    profilePendingArchive = profile
+                } label: {
+                    Image(systemName: "archivebox")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Arquivar perfil")
+            }
+        }
+        .bentoCard(padding: 14, accent: isActive ? accent : nil, isHighlighted: isActive)
+    }
+}
+

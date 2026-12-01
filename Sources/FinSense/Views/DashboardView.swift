@@ -531,12 +531,12 @@ public struct DashboardView: View {
                             .font(.caption)
                         }
 
-                        if store.accounts.isEmpty {
+                        if store.activeAccounts.isEmpty {
                             Text("Nenhuma conta cadastrada. Acesse Configurações → Contas para adicionar.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(store.accounts) { account in
+                            ForEach(store.activeAccounts) { account in
                                 HStack(spacing: 12) {
                                     AccountAvatarView(account: account, size: 36)
                                     VStack(alignment: .leading, spacing: 2) {
@@ -615,7 +615,7 @@ public struct DashboardView: View {
                 }
 
                 // MARK: - Credit Cards Quick Overview (Limites & Faturas)
-                if !store.creditCards.isEmpty {
+                if !store.activeCreditCards.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Label("Cartões de Crédito", systemImage: "creditcard.fill")
@@ -629,7 +629,7 @@ public struct DashboardView: View {
                         }
 
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                            ForEach(store.creditCards) { card in
+                            ForEach(store.activeCreditCards) { card in
                                 let used = store.usedLimit(for: card.id)
                                 let available = store.availableLimit(for: card.id)
                                 let ratio = card.totalLimit > 0 ? min(1.0, max(0.0, used / card.totalLimit)) : 0.0
@@ -2069,13 +2069,13 @@ public struct QuotaRedemptionSheet: View {
                         Text("Conta Bancária de Origem (Débito)")
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
-                        if store.accounts.isEmpty {
+                        if store.activeAccounts.isEmpty {
                             Text("Cadastre uma conta bancária em Configurações → Contas para debitar.")
                                 .font(.caption)
                                 .foregroundStyle(Color(hex: "#EF4444"))
                         } else {
                             Picker("Conta de Origem", selection: $selectedAccountId) {
-                                ForEach(store.accounts) { acc in
+                                ForEach(store.activeAccounts) { acc in
                                     Text(acc.name).tag(acc.id)
                                 }
                             }
@@ -2129,13 +2129,13 @@ public struct QuotaRedemptionSheet: View {
                         Text("Conta de Débito")
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
-                        if store.accounts.isEmpty {
+                        if store.activeAccounts.isEmpty {
                             Text("Cadastre uma conta bancária em Configurações → Contas para debitar.")
                                 .font(.caption)
                                 .foregroundStyle(Color(hex: "#EF4444"))
                         } else {
                             Picker("Conta", selection: $selectedAccountId) {
-                                ForEach(store.accounts) { acc in
+                                ForEach(store.activeAccounts) { acc in
                                     Text(acc.name).tag(acc.id)
                                 }
                             }
@@ -2195,7 +2195,7 @@ public struct QuotaRedemptionSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: accentColorHex))
-                .disabled(store.accounts.isEmpty || actualUnitPrice <= 0)
+                .disabled(store.activeAccounts.isEmpty || actualUnitPrice <= 0)
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -2209,7 +2209,7 @@ public struct QuotaRedemptionSheet: View {
             } else {
                 actualUnitPriceString = String(format: "%.2f", quotaEnvelope.estimatedUnitPrice).replacingOccurrences(of: ".", with: ",")
             }
-            selectedAccountId = store.accounts.first?.id ?? UUID()
+            selectedAccountId = store.activeAccounts.first?.id ?? UUID()
         }
     }
 }

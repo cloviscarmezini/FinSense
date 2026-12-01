@@ -44,7 +44,7 @@ public struct SettingsView: View {
             case .accounts:
                 AccountsManagementSectionView(store: store)
             case .profiles:
-                AccountsManagementSectionView(store: store)
+                ProfilesManagementSectionView(store: store)
             case .categories:
                 CategoriesManagementSectionView(store: store)
             case .reconciliationRules:
