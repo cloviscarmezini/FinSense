@@ -3675,10 +3675,12 @@ public final class FinancialDataStore: ObservableObject {
         recurrenceFrequency: RecurrenceFrequency = .monthly,
         referenceNow: Date = Date(),
         creditCardId: UUID? = nil,
-        creditCardInvoiceYearMonthKey: Int? = nil
+        creditCardInvoiceYearMonthKey: Int? = nil,
+        profileId: UUID? = nil
     ) -> [FinancialTransaction] {
         var created: [FinancialTransaction] = []
         let cleanAmount = abs(amount)
+        let resolvedProfileId = profileId ?? (creditCardId != nil ? mainProfileId : (account(for: accountId)?.profileId ?? activeProfileId))
 
         // Fluxo dedicado para despesas no Cartão de Crédito (Competência + Alocação Automática ou Explícita de Fatura)
         if let cardId = creditCardId, type == .expense, let card = creditCard(for: cardId) {
@@ -3820,6 +3822,13 @@ public final class FinancialDataStore: ObservableObject {
                 }
             }
 
+            let createdIdSet = Set(created.map(\.id))
+            for idx in transactions.indices where createdIdSet.contains(transactions[idx].id) {
+                transactions[idx].profileId = resolvedProfileId
+            }
+            for idx in created.indices {
+                created[idx].profileId = resolvedProfileId
+            }
             for ymKey in affectedInvoiceKeys.sorted() {
                 syncCreditCardInvoice(cardId: card.id, yearMonthKey: ymKey, saveAfter: false)
             }
@@ -3954,6 +3963,13 @@ public final class FinancialDataStore: ObservableObject {
             }
         }
 
+        let createdIdSet = Set(created.map(\.id))
+        for idx in transactions.indices where createdIdSet.contains(transactions[idx].id) {
+            transactions[idx].profileId = resolvedProfileId
+        }
+        for idx in created.indices {
+            created[idx].profileId = resolvedProfileId
+        }
         sortTransactions()
         save()
         for tx in created {
@@ -3974,11 +3990,29 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         let grouped = Dictionary(grouping: recurringTxs, by: { $0.seriesGroupId! })
+        let txById = Dictionary(uniqueKeysWithValues: transactions.map { ($0.id, $0) })
         var didAppend = false
 
         for (groupId, items) in grouped {
             guard !items.contains(where: { $0.isCanceledRecurringSeries == true }) else { continue }
             guard let lastTx = items.max(by: { $0.date < $1.date }) else { continue }
+
+            // Se for o lado receita espelhado de um repasse entre perfis cujo lado despesa também existe,
+            // o grupo despesa já materializará ambos os lados pareados atomicamente.
+            if lastTx.transactionOrigin == .profileTransfer,
+               lastTx.type == .income,
+               let mirrorId = lastTx.linkedProfileTransactionId,
+               let partner = txById[mirrorId],
+               partner.seriesGroupId != nil {
+                continue
+            }
+
+            let mirrorTemplate: FinancialTransaction? = {
+                guard lastTx.transactionOrigin == .profileTransfer,
+                      let mirrorId = lastTx.linkedProfileTransactionId else { return nil }
+                return txById[mirrorId]
+            }()
+
             let freq = lastTx.recurrenceFrequency ?? .monthly
             var currentLastDate = lastTx.date
             var currentIndex = (lastTx.installmentIndex ?? items.count)
@@ -3987,7 +4021,10 @@ public final class FinancialDataStore: ObservableObject {
                 let nextDate = freq.nextDate(from: currentLastDate, occurrenceIndex: 1, calendar: calendar)
                 if nextDate <= currentLastDate { break }
                 currentIndex += 1
+                let newId = UUID()
+                let mirrorNewId: UUID? = mirrorTemplate != nil ? UUID() : nil
                 let newTx = FinancialTransaction(
+                    id: newId,
                     name: lastTx.name,
                     details: lastTx.details,
                     amount: lastTx.amount,
@@ -4004,9 +4041,46 @@ public final class FinancialDataStore: ObservableObject {
                     isCanceledRecurringSeries: false,
                     seriesGroupId: groupId,
                     installmentIndex: currentIndex,
-                    installmentTotal: nil
+                    installmentTotal: nil,
+                    transactionOrigin: lastTx.transactionOrigin,
+                    linkedEntityID: mirrorNewId ?? lastTx.linkedEntityID,
+                    currencyCode: lastTx.currencyCode,
+                    exchangeRateToBRL: lastTx.exchangeRateToBRL,
+                    profileId: lastTx.profileId,
+                    targetProfileId: lastTx.targetProfileId,
+                    linkedProfileTransactionId: mirrorNewId
                 )
                 transactions.append(newTx)
+
+                if let partner = mirrorTemplate, let mirrorNewId {
+                    let mirrorTx = FinancialTransaction(
+                        id: mirrorNewId,
+                        name: partner.name,
+                        details: partner.details,
+                        amount: partner.amount,
+                        date: nextDate,
+                        type: partner.type,
+                        isPaid: false,
+                        categoryId: partner.categoryId,
+                        accountId: partner.accountId,
+                        ignoreInConsolidated: partner.ignoreInConsolidated,
+                        recurrenceMode: .recurring,
+                        recurrenceFrequency: freq,
+                        isCanceledRecurringSeries: false,
+                        seriesGroupId: partner.seriesGroupId,
+                        installmentIndex: currentIndex,
+                        installmentTotal: nil,
+                        transactionOrigin: .profileTransfer,
+                        linkedEntityID: newId,
+                        currencyCode: partner.currencyCode,
+                        exchangeRateToBRL: partner.exchangeRateToBRL,
+                        profileId: partner.profileId,
+                        targetProfileId: partner.targetProfileId,
+                        linkedProfileTransactionId: newId
+                    )
+                    transactions.append(mirrorTx)
+                }
+
                 currentLastDate = nextDate
                 didAppend = true
             }
@@ -4038,6 +4112,7 @@ public final class FinancialDataStore: ObservableObject {
             transactions[idx].isCanceledRecurringSeries = true
             cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[idx].id, operation: .upsert, entity: transactions[idx])
         }
+        syncCancelMirroredRecurringSeries(from: transaction, includeCurrent: includeCurrent)
         save()
     }
 
@@ -4105,6 +4180,7 @@ public final class FinancialDataStore: ObservableObject {
         let baseCleanName = Self.stripInstallmentSuffix(from: cleanUpdated.name)
         let didUserChangeAmount = abs(cleanUpdated.amount - originalBeforeEdit.amount) > 0.005
         transactions[targetIdx] = cleanUpdated
+        var editedTransactionIds: [UUID] = [cleanUpdated.id]
 
         if scope != .onlyThis, let groupId = cleanUpdated.seriesGroupId {
             let referenceDate = calendar.startOfDay(for: originalBeforeEdit.date)
@@ -4187,7 +4263,15 @@ public final class FinancialDataStore: ObservableObject {
                     } else {
                         transactions[idx].name = baseCleanName
                     }
+                    editedTransactionIds.append(transactions[idx].id)
                 }
+            }
+        }
+
+        var updatedMirrorIds: [UUID] = []
+        for editedId in editedTransactionIds {
+            if let syncedMirror = syncMirroredProfileTransaction(from: editedId) {
+                updatedMirrorIds.append(syncedMirror.id)
             }
         }
 
@@ -4203,10 +4287,17 @@ public final class FinancialDataStore: ObservableObject {
         sortTransactions()
         invalidateDerivedCaches()
         save()
-        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: cleanUpdated.id, operation: .upsert, entity: cleanUpdated)
+        if let savedPrimary = transactions.first(where: { $0.id == cleanUpdated.id }) {
+            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: cleanUpdated.id, operation: .upsert, entity: savedPrimary)
+        }
         if scope != .onlyThis, let groupId = cleanUpdated.seriesGroupId {
             for tx in transactions where tx.seriesGroupId == groupId && tx.id != cleanUpdated.id {
                 cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: tx.id, operation: .upsert, entity: tx)
+            }
+        }
+        for mId in updatedMirrorIds {
+            if let syncedMirror = transactions.first(where: { $0.id == mId }) {
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: mId, operation: .upsert, entity: syncedMirror)
             }
         }
     }
@@ -4282,11 +4373,15 @@ public final class FinancialDataStore: ObservableObject {
                 transactions[idx].amount = ((baseReg + projCorr) * 100.0).rounded() / 100.0
             }
         }
+        let updatedMirror = syncMirroredProfileTransaction(from: id)
         sortTransactions()
         invalidateDerivedCaches()
         save()
         if let tx = transactions.first(where: { $0.id == id }) {
             cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: id, operation: .upsert, entity: tx)
+        }
+        if let updatedMirror {
+            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: updatedMirror.id, operation: .upsert, entity: updatedMirror)
         }
         return true
     }
@@ -4351,12 +4446,23 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         if !processedIds.isEmpty {
+            var syncedMirrorIds: [UUID] = []
+            for id in processedIds {
+                if let syncedMirror = syncMirroredProfileTransaction(from: id) {
+                    syncedMirrorIds.append(syncedMirror.id)
+                }
+            }
             sortTransactions()
             invalidateDerivedCaches()
             save()
             for id in processedIds {
                 if let tx = transactions.first(where: { $0.id == id }) {
                     cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: id, operation: .upsert, entity: tx)
+                }
+            }
+            for mId in syncedMirrorIds {
+                if let mTx = transactions.first(where: { $0.id == mId }) {
+                    cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: mId, operation: .upsert, entity: mTx)
                 }
             }
         }
@@ -4495,51 +4601,68 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         if scope == .onlyThis || !targetTx.isPartOfSeries || targetTx.seriesGroupId == nil {
-            txsToRevert = [targetTx]
-            deletedIds = [id]
+            let mirrorIds = targetTx.linkedProfileTransactionId.map { [$0] } ?? []
+            let mirrorTxs = mirrorIds.compactMap { mId in transactions.first(where: { $0.id == mId }) }
+            txsToRevert = [targetTx] + mirrorTxs
+            deletedIds = [id] + mirrorTxs.map(\.id)
+            let removeSet = Set(deletedIds)
             collectCardInvoices(from: txsToRevert)
             for tx in txsToRevert {
                 revertLinkedEntities(for: tx)
             }
-            transactions.removeAll(where: { $0.id == id })
+            transactions.removeAll(where: { removeSet.contains($0.id) })
             syncCollectedCardInvoices()
             sortTransactions()
             save()
-            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: id, operation: .delete)
+            for delId in deletedIds {
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: delId, operation: .delete)
+            }
             return
         }
 
         guard let groupId = targetTx.seriesGroupId else {
-            txsToRevert = [targetTx]
-            deletedIds = [id]
+            let mirrorIds = targetTx.linkedProfileTransactionId.map { [$0] } ?? []
+            let mirrorTxs = mirrorIds.compactMap { mId in transactions.first(where: { $0.id == mId }) }
+            txsToRevert = [targetTx] + mirrorTxs
+            deletedIds = [id] + mirrorTxs.map(\.id)
+            let removeSet = Set(deletedIds)
             collectCardInvoices(from: txsToRevert)
             for tx in txsToRevert {
                 revertLinkedEntities(for: tx)
             }
-            transactions.removeAll(where: { $0.id == id })
+            transactions.removeAll(where: { removeSet.contains($0.id) })
             syncCollectedCardInvoices()
             sortTransactions()
             save()
-            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: id, operation: .delete)
+            for delId in deletedIds {
+                cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: delId, operation: .delete)
+            }
             return
         }
 
         switch scope {
         case .onlyThis:
-            txsToRevert = [targetTx]
-            deletedIds = [id]
-            transactions.removeAll(where: { $0.id == id })
+            let mirrorIds = targetTx.linkedProfileTransactionId.map { [$0] } ?? []
+            let mirrorTxs = mirrorIds.compactMap { mId in transactions.first(where: { $0.id == mId }) }
+            txsToRevert = [targetTx] + mirrorTxs
+            deletedIds = txsToRevert.map(\.id)
+            let removeSet = Set(deletedIds)
+            transactions.removeAll(where: { removeSet.contains($0.id) })
 
         case .allInSeries:
-            txsToRevert = transactions.filter({ $0.seriesGroupId == groupId })
+            let primarySeries = transactions.filter { $0.seriesGroupId == groupId }
+            let mirrorIds = Set(primarySeries.compactMap(\.linkedProfileTransactionId))
+            let mirrorSeries = transactions.filter { mirrorIds.contains($0.id) }
+            txsToRevert = primarySeries + mirrorSeries
             deletedIds = txsToRevert.map(\.id)
-            transactions.removeAll(where: { $0.seriesGroupId == groupId })
+            let removeSet = Set(deletedIds)
+            transactions.removeAll(where: { removeSet.contains($0.id) })
 
         case .thisAndPending:
             let referenceDate = calendar.startOfDay(for: targetTx.date)
             let referenceInstallmentIdx = targetTx.installmentIndex
 
-            txsToRevert = transactions.filter { tx in
+            let primarySelected = transactions.filter { tx in
                 guard tx.seriesGroupId == groupId else { return false }
                 if tx.id == targetTx.id { return true }
                 guard !tx.isPaid else { return false }
@@ -4550,13 +4673,17 @@ public final class FinancialDataStore: ObservableObject {
                     return calendar.startOfDay(for: tx.date) >= referenceDate
                 }
             }
+            let mirrorIds = Set(primarySelected.compactMap(\.linkedProfileTransactionId))
+            let mirrorSelected = transactions.filter { mirrorIds.contains($0.id) }
+            let mirrorGroupIds = Set(mirrorSelected.compactMap(\.seriesGroupId))
+            txsToRevert = primarySelected + mirrorSelected
             deletedIds = txsToRevert.map(\.id)
             let removeSet = Set(deletedIds)
             transactions.removeAll { removeSet.contains($0.id) }
 
             // Se for uma série recorrente contínua, encerra a geração futura para que não recrie as pendentes removidas
             if targetTx.recurrenceMode == .recurring {
-                for idx in transactions.indices where transactions[idx].seriesGroupId == groupId {
+                for idx in transactions.indices where transactions[idx].seriesGroupId == groupId || mirrorGroupIds.contains(transactions[idx].seriesGroupId ?? UUID()) {
                     transactions[idx].isCanceledRecurringSeries = true
                 }
             }
