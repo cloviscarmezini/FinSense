@@ -140,6 +140,8 @@ FinSense (macOS App)
   - `query_database`: Consulta estruturada e irrestrita à base financeira.
   - `saldo_previsto`: Cálculo em tempo real do saldo ao fim do mês ou ano.
   - `simular_prazo_amortizacao`: Projeção de impacto de amortizações extraordinárias em contratos reais.
+  - `simulate_purchase_affordability`: Simulação determinística "Posso Comprar Isso?" em `Decimal` (`AffordabilityEngine`).
+  - `extract_product_link`: Extração resiliente de título e preço BRL de URLs de produto (`ProductLinkExtractor`).
   - `procurar_taxas_e_noticias_web`: Consulta web sanitizada para indicadores econômicos (Selic, IPCA, TR).
 - **Importação de Extratos com IA Local:**
   - `StatementImportService.swift` lê PDFs e extratos bancários, aplicando LLM local com prompt estruturado para extrair transações sem enviar dados à nuvem.
@@ -184,6 +186,17 @@ FinSense (macOS App)
   - `LoansAndFinancingsView` e `DebtsView` utilizam cockpits com destaque de Saldo Presente para Quitação Hoje (PV), barra segmentada com indicador de projeção e *progressive disclosure* (`Detalhes Técnicos & Memória` em popover).
   - `TransactionsView` exibe divisor horizontal fino coral com pílula para a Linha de Corte, faixa lateral sutil na zona de déficit e botões contextuais de linha revelados apenas no `onHover` em slot fixo sem deslocar colunas de valor.
 
+### 2.13. Simulador Conversacional "Posso Comprar Isso?" (Exclusivo Desktop macOS)
+- **Zero Matemática na LLM (`AffordabilityEngine.swift`):** Motor determinístico 100% *read-only* operando em `Decimal` que recebe `AffordabilityQuery` e retorna `AffordabilityReport` com veredito `.approved`, `.approvedWithCaution` ou `.notRecommended`:
+  1. *À Vista (`AffordabilityCashOption`):* Simula via `IntraMonthCashFlowEngine` na data desejada; se disparar Vale Intramês ou negativar `closingBalanceWithProvisions`, varre até 90 dias futuros para encontrar a **próxima data segura** (`nextSafeDate`).
+  2. *Cartão de Crédito (`AffordabilityCreditCardOption`):* Avalia limites disponíveis (`availableLimit >= amount`), prioriza o melhor ciclo de fechamento (`bestPurchaseDay` / maior prazo de vencimento) e calcula o **menor parcelamento saudável** (`1x` a `24x`) que preserve a sobra planejada dos meses futuros.
+  3. *Financiamento (`AffordabilityFinancingOption`):* Calcula parcela PRICE exata em centavos, projeta o novo DTI (`Serviço da Dívida / Renda`) e confronta com a margem livre mensal.
+  4. *Orçamentos & Metas (`AffordabilityBudgetImpact`):* Detalha estouros exatos em `CategoryProvision`, `CategoryQuotaRule` e `Sobra Planejada` com `BRLFormatters`.
+- **Extrator Resiliente de Links (`ProductLinkExtractor.swift`):** Busca HTML com timeout curto (~6s) extraindo título e preço BRL por prioridade (1º JSON-LD `@type: Product`, 2º OpenGraph/Twitter meta tags, 3º regex `R$` ignorando parcelas/frete), retornando resultado parcial gracioso em bloqueios HTTP 403/503 ou CAPTCHAs sem tentar burlar proteções.
+- **Orquestração Multi-Turno & UI Bento (`AffordabilityConversationPlanner.swift`, `AffordabilityChatCardsView.swift`, `DashboardView.swift`):**
+  - Botão secundário glass **`Posso Comprar?`** à esquerda do CTA `+ Novo` no cabeçalho do Dashboard abrindo o Chat IA Local focado na simulação.
+  - Slot-filling automático quando falta o preço (ou link bloqueado), **Card de Veredito Visual** (Esmeralda / Âmbar / Coral + comparativo À Vista vs. Parcelado vs. Financiamento) e **Card de Confirmação de Lançamento** editável inline que só grava no `FinancialDataStore` após clique explícito em **`Confirmar e Lançar`** (salvando o link do produto nas observações).
+
 ---
 
 ## 3. Guia de Arquivos e Estrutura de Código
@@ -203,6 +216,10 @@ FinSense (macOS App)
 | Lentes Cartões, Dívidas & NW | `Sources/FinSense/Views/AnalyticsCardsDebtsNetWorthViews.swift` | Cascata 12M, Juros vs. Principal, Desalavancagem 24M, DTI e Patrimônio |
 | Inspector de Drill-Down | `Sources/FinSense/Views/AnalyticsDrillDownInspectorView.swift` | Painel lateral interativo com transações do ponto clicado e atalho de edição |
 | Motor de Cartões | `Sources/FinSense/Services/CreditCardEngine.swift` | Distribuição de compras por fatura, melhor dia e parcelamento |
+| Motor "Posso Comprar Isso?" | `Sources/FinSense/Services/AffordabilityEngine.swift` | Simulação determinística read-only em `Decimal` (À Vista, Cartão, Financiamento, DTI) |
+| Extrator de Links de Produto | `Sources/FinSense/Services/ProductLinkExtractor.swift` | Parsing resiliente JSON-LD, OpenGraph e fallback `R$` para URLs de e-commerce |
+| Planejador Conversacional | `Sources/FinSense/Services/AffordabilityConversationPlanner.swift` | Slot-filling multi-turno, tools da IA Local e confirmação explícita de transação |
+| Cards Bento no Chat IA | `Sources/FinSense/Views/AffordabilityChatCardsView.swift` | Card de Veredito Visual e Card Editável de Confirmação de Lançamento |
 
 ---
 
@@ -229,4 +246,7 @@ swift test --filter EvolutionFeaturesTests
 
 # Rodar testes do Motor Analytics Multidimensional
 swift test --filter MultidimensionalAnalyticsTests
+
+# Rodar testes do Simulador Conversacional "Posso Comprar Isso?" e Extrator de Links
+swift test --filter AffordabilitySimulatorTests
 ```
