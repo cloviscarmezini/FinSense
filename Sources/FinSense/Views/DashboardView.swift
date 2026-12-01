@@ -66,8 +66,11 @@ public struct DashboardView: View {
                 // MARK: - Minimalist Floating Header Toolbar
                 HStack(alignment: .center, spacing: 14) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Dashboard")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                        HStack(spacing: 10) {
+                            Text("Dashboard")
+                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                            ProfileContextPillView(store: store)
+                        }
                         Text(
                             isAnnual
                                 ? "Projeção consolidada • 31/12/\(yearStr)"

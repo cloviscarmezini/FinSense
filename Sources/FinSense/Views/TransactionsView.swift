@@ -162,8 +162,11 @@ public struct TransactionsView: View {
             // MARK: - Header & Month Navigation
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(headerTitle)
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                    HStack(spacing: 10) {
+                        Text(headerTitle)
+                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                        ProfileContextPillView(store: store)
+                    }
                     Text(headerSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

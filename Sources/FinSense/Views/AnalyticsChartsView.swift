@@ -61,8 +61,11 @@ public struct AnalyticsChartsView: View {
                     // Header
                     HStack(alignment: .center, spacing: 14) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Gráficos & Analytics")
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                            HStack(spacing: 10) {
+                                Text("Gráficos & Analytics")
+                                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                                ProfileContextPillView(store: store)
+                            }
                             Text("Central investigativa multidimensional • \(BRLFormatters.shortDate(range.start)) a \(BRLFormatters.shortDate(range.end))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

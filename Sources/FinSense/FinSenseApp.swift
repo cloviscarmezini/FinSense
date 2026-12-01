@@ -10,6 +10,7 @@ public struct MainContentView: View {
     @AppStorage("sidebar_decisions_expanded") private var isDecisionsExpanded: Bool = false
     @State private var hoveredDestination: SidebarDestination? = nil
     @State private var hoveredDecisionsTab: DecisionsTab? = nil
+    @State private var showCreateProfileSheet: Bool = false
 
     public init(store: FinancialDataStore, llmService: LocalLLMService, syncService: CloudSyncService) {
         self.store = store
@@ -21,144 +22,165 @@ public struct MainContentView: View {
         NavigationSplitView {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    // App Brand Header
-                    HStack(spacing: 10) {
-                        if let appIcon = FinSenseApp.loadAppIcon() {
-                            Image(nsImage: appIcon)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 32, height: 32)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
-                        } else {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color(hex: "#EC7000"), Color(hex: "#6366F1")],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
+                    // App Brand Header + Profile Switcher
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            if let appIcon = FinSenseApp.loadAppIcon() {
+                                Image(nsImage: appIcon)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 28, height: 28)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color(hex: "#EC7000"), Color(hex: "#6366F1")],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
                                         )
-                                    )
-                                    .frame(width: 32, height: 32)
-                                Image(systemName: "brazilianrealsign.circle.fill")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.white)
+                                        .frame(width: 28, height: 28)
+                                    Image(systemName: "brazilianrealsign.circle.fill")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
                             }
+
+                            Text("FinSense")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundStyle(colorScheme == .dark ? .white : .primary)
+
+                            SyncStatusIndicatorView(syncService: syncService)
+
+                            Spacer()
                         }
 
-                        Text("FinSense")
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .foregroundStyle(colorScheme == .dark ? .white : .primary)
-
-                        SyncStatusIndicatorView(syncService: syncService)
-
-                        Spacer()
+                        ProfileSwitcherMenuView(
+                            store: store,
+                            onRequestCreateProfile: { showCreateProfileSheet = true },
+                            onRequestManageProfiles: {
+                                store.selectedDestination = .settings
+                                store.selectedSettingsSection = .profiles
+                            }
+                        )
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
 
                     Rectangle()
                         .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06))
                         .frame(height: 1)
 
-                    // Redesigned Clean Sidebar Navigation (Sem poluição de sub-itens fixos)
+                    // Redesigned Clean Sidebar Navigation (Adaptada ao Perfil Ativo)
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
-                            sidebarGroup(title: "Visão Geral & Fluxo") {
-                                sidebarItem(.dashboard)
-                                sidebarItem(.transactions) {
-                                    store.selectedTransactionsSubmenu = .all
-                                }
-                                sidebarItem(.investments)
-                                sidebarItem(.creditCards)
-                                sidebarItem(.analytics)
-                            }
-
-                            sidebarGroup(title: "Passivos & Contratos") {
-                                sidebarItem(.loans)
-                                sidebarItem(.financings)
-                                sidebarItem(.debts)
-                            }
-
-                            sidebarGroup(title: "Planejamento & Inteligência") {
-                                sidebarItem(.netWorth)
-
-                                // Decisões & Cenários (com expansão opcional para módulos internos)
-                                HStack(spacing: 4) {
-                                    sidebarItemButton(
-                                        destination: .decisions,
-                                        title: SidebarDestination.decisions.title,
-                                        icon: SidebarDestination.decisions.icon
-                                    )
-
-                                    Button {
-                                        withAnimation(.snappy(duration: 0.18)) {
-                                            isDecisionsExpanded.toggle()
-                                        }
-                                    } label: {
-                                        Image(systemName: isDecisionsExpanded ? "chevron.down" : "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.5) : Color.secondary)
-                                            .frame(width: 22, height: 22)
-                                            .contentShape(Rectangle())
+                            if store.isActiveProfileMain {
+                                sidebarGroup(title: "Visão Geral & Fluxo") {
+                                    sidebarItem(.dashboard)
+                                    sidebarItem(.transactions) {
+                                        store.selectedTransactionsSubmenu = .all
                                     }
-                                    .buttonStyle(.plain)
-                                    .help(isDecisionsExpanded ? "Recolher módulos" : "Expandir módulos")
+                                    sidebarItem(.investments)
+                                    sidebarItem(.creditCards)
+                                    sidebarItem(.analytics)
                                 }
 
-                                if isDecisionsExpanded {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        ForEach(DecisionsTab.allCases) { tab in
-                                            let isTabActive = store.selectedDestination == .decisions && store.selectedDecisionsTab == tab
-                                            let isTabHovered = hoveredDecisionsTab == tab
-                                            Button {
-                                                store.selectedDestination = .decisions
-                                                store.selectedDecisionsTab = tab
-                                            } label: {
-                                                HStack(spacing: 8) {
-                                                    Image(systemName: tab.icon)
-                                                        .font(.system(size: 11.5))
-                                                        .foregroundStyle(
-                                                            isTabActive
-                                                                ? FinSenseTheme.indigo
-                                                                : (colorScheme == .dark ? Color.white.opacity(0.5) : Color.secondary)
-                                                        )
-                                                        .frame(width: 16)
-                                                    Text(tab.rawValue)
-                                                        .font(.system(size: 12, weight: isTabActive ? .semibold : .regular))
-                                                        .foregroundStyle(
-                                                            isTabActive
-                                                                ? (colorScheme == .dark ? .white : .primary)
-                                                                : (colorScheme == .dark ? Color.white.opacity(0.62) : Color.secondary)
-                                                        )
-                                                    Spacer()
-                                                }
-                                                .padding(.leading, 22)
-                                                .padding(.trailing, 8)
-                                                .padding(.vertical, 5)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                        .fill(
-                                                            isTabActive
-                                                                ? (colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
-                                                                : (isTabHovered ? (colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.03)) : Color.clear)
-                                                        )
-                                                )
+                                sidebarGroup(title: "Passivos & Contratos") {
+                                    sidebarItem(.loans)
+                                    sidebarItem(.financings)
+                                    sidebarItem(.debts)
+                                }
+
+                                sidebarGroup(title: "Planejamento & Inteligência") {
+                                    sidebarItem(.netWorth)
+
+                                    // Decisões & Cenários (com expansão opcional para módulos internos)
+                                    HStack(spacing: 4) {
+                                        sidebarItemButton(
+                                            destination: .decisions,
+                                            title: SidebarDestination.decisions.title,
+                                            icon: SidebarDestination.decisions.icon
+                                        )
+
+                                        Button {
+                                            withAnimation(.snappy(duration: 0.18)) {
+                                                isDecisionsExpanded.toggle()
+                                            }
+                                        } label: {
+                                            Image(systemName: isDecisionsExpanded ? "chevron.down" : "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.5) : Color.secondary)
+                                                .frame(width: 22, height: 22)
                                                 .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .onHover { hovering in
-                                                hoveredDecisionsTab = hovering ? tab : (hoveredDecisionsTab == tab ? nil : hoveredDecisionsTab)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(isDecisionsExpanded ? "Recolher módulos" : "Expandir módulos")
+                                    }
+
+                                    if isDecisionsExpanded {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            ForEach(DecisionsTab.allCases) { tab in
+                                                let isTabActive = store.selectedDestination == .decisions && store.selectedDecisionsTab == tab
+                                                let isTabHovered = hoveredDecisionsTab == tab
+                                                Button {
+                                                    store.selectedDestination = .decisions
+                                                    store.selectedDecisionsTab = tab
+                                                } label: {
+                                                    HStack(spacing: 8) {
+                                                        Image(systemName: tab.icon)
+                                                            .font(.system(size: 11.5))
+                                                            .foregroundStyle(
+                                                                isTabActive
+                                                                    ? FinSenseTheme.indigo
+                                                                    : (colorScheme == .dark ? Color.white.opacity(0.5) : Color.secondary)
+                                                            )
+                                                            .frame(width: 16)
+                                                        Text(tab.rawValue)
+                                                            .font(.system(size: 12, weight: isTabActive ? .semibold : .regular))
+                                                            .foregroundStyle(
+                                                                isTabActive
+                                                                    ? (colorScheme == .dark ? .white : .primary)
+                                                                    : (colorScheme == .dark ? Color.white.opacity(0.62) : Color.secondary)
+                                                            )
+                                                        Spacer()
+                                                    }
+                                                    .padding(.leading, 22)
+                                                    .padding(.trailing, 8)
+                                                    .padding(.vertical, 5)
+                                                    .background(
+                                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                            .fill(
+                                                                isTabActive
+                                                                    ? (colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+                                                                    : (isTabHovered ? (colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.03)) : Color.clear)
+                                                            )
+                                                    )
+                                                    .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .onHover { hovering in
+                                                    hoveredDecisionsTab = hovering ? tab : (hoveredDecisionsTab == tab ? nil : hoveredDecisionsTab)
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                sidebarItem(
-                                    .insights,
-                                    badgeCount: store.activeUnreviewedInsightsCount
-                                )
+                                    sidebarItem(
+                                        .insights,
+                                        badgeCount: store.activeUnreviewedInsightsCount
+                                    )
+                                }
+                            } else {
+                                sidebarGroup(title: "Workspace • \(store.activeProfile.name)") {
+                                    sidebarItem(.dashboard)
+                                    sidebarItem(.transactions) {
+                                        store.selectedTransactionsSubmenu = .all
+                                    }
+                                    sidebarItem(.analytics)
+                                }
                             }
 
                             sidebarGroup(title: "Sistema") {
@@ -177,7 +199,7 @@ public struct MainContentView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Saldo Consolidado")
+                                Text(store.isActiveProfileMain ? "Saldo Consolidado" : "Saldo • \(store.activeProfile.name)")
                                     .font(.caption2)
                                     .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : .secondary)
                                 if isPatrimonyHidden {
@@ -299,6 +321,9 @@ public struct MainContentView: View {
         }
         .sheet(isPresented: $store.isLLMInstallAlertPresented) {
             LLMInstallRequiredSheet(store: store, llmService: llmService)
+        }
+        .sheet(isPresented: $showCreateProfileSheet) {
+            ProfileFormSheet(store: store)
         }
         .onAppear {
             llmService.activateBuiltInAppleIntelligenceIfNeeded(in: store)
@@ -579,22 +604,30 @@ public struct FinSenseApp: App {
                 .keyboardShortcut("2", modifiers: [.command])
 
                 Button("Ir para Investimentos") {
-                    store.selectedDestination = .investments
+                    if store.isActiveProfileMain {
+                        store.selectedDestination = .investments
+                    }
                 }
                 .keyboardShortcut("3", modifiers: [.command])
 
                 Button("Ir para Empréstimos") {
-                    store.selectedDestination = .loans
+                    if store.isActiveProfileMain {
+                        store.selectedDestination = .loans
+                    }
                 }
                 .keyboardShortcut("4", modifiers: [.command])
 
                 Button("Ir para Financiamentos") {
-                    store.selectedDestination = .financings
+                    if store.isActiveProfileMain {
+                        store.selectedDestination = .financings
+                    }
                 }
                 .keyboardShortcut("5", modifiers: [.command])
 
                 Button("Ir para Dívidas") {
-                    store.selectedDestination = .debts
+                    if store.isActiveProfileMain {
+                        store.selectedDestination = .debts
+                    }
                 }
                 .keyboardShortcut("6", modifiers: [.command])
 
@@ -646,6 +679,17 @@ public struct FinSenseApp: App {
                     GlobalHotKeyManager.shared.triggerWithDebounce()
                 }
                 .keyboardShortcut(.space, modifiers: [.control])
+            }
+
+            CommandMenu("Perfis") {
+                ForEach(Array(store.selectableProfiles.prefix(9).enumerated()), id: \.element.id) { index, profile in
+                    let prefix = profile.id == store.activeProfile.id ? "✓ " : "   "
+                    let suffix = profile.isMain ? " (Global)" : ""
+                    Button("\(prefix)\(profile.name)\(suffix)") {
+                        store.switchActiveProfile(to: profile.id)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+                }
             }
         }
 
