@@ -13,6 +13,7 @@ public struct TransactionsView: View {
     @State private var onlyPendingFilter: Bool = false
     @State private var onlyNeedsReviewFilter: Bool = false
     @State private var sortOrder: TransactionSortOrder = .dateDescending
+    @State private var viewMode: TransactionsViewMode = .competence
     @State private var createdRuleBanner: String? = nil
     @AppStorage("transactions_group_by_day") private var groupByDay: Bool = false
 
@@ -72,6 +73,9 @@ public struct TransactionsView: View {
                 return false
             }
             if onlyNeedsReviewFilter && tx.needsReview != true {
+                return false
+            }
+            if viewMode == .cash && tx.isCreditCardExpense {
                 return false
             }
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -697,6 +701,15 @@ public struct TransactionsView: View {
                     Toggle("Agrupar por dia", isOn: $groupByDay)
                         .toggleStyle(.checkbox)
 
+                    Picker("", selection: $viewMode) {
+                        ForEach(TransactionsViewMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 250)
+                    .help("Alterna entre Competência (compras no cartão na data da compra) e Caixa / Conferência (oculta compras avulsas no cartão e exibe apenas o pagamento consolidado da fatura).")
+
                     if !visiblePendingTransactions.isEmpty {
                         let allPendingSelected = Set(visiblePendingTransactions.map(\.id)).isSubset(of: selectedTransactionIds)
                         Button {
@@ -730,6 +743,11 @@ public struct TransactionsView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(FinSenseTheme.cardBorder(for: colorScheme), lineWidth: FinSenseTheme.hairlineWidth)
             )
+
+            // MARK: - Faixa Compacta de Status das Faturas (Mês Selecionado vs. Em Formação)
+            if !isAnnual && !store.activeCreditCards.isEmpty {
+                invoiceStatusStrip
+            }
 
             // MARK: - Bulk Action Bar (Pagamento / Recebimento em Massa)
             if let banner = createdRuleBanner {
@@ -1182,6 +1200,179 @@ public struct TransactionsView: View {
             onDelete: { transactionPendingDeletion = tx }
         )
     }
+
+    private struct InvoiceStripChipItem: Identifiable {
+        let id: String
+        let card: CreditCard
+        let yearMonthKey: Int
+        let summary: CreditCardInvoiceSummary
+        let isDueInSelectedMonth: Bool
+        let dueDayText: String
+    }
+
+    private var invoiceStripChips: [InvoiceStripChipItem] {
+        let cal = store.calendar
+        let selComps = cal.dateComponents([.year, .month], from: store.selectedMonth)
+        guard let selYear = selComps.year, let selMonth = selComps.month else { return [] }
+        let selYM = selYear * 100 + selMonth
+        let monthTxs = store.transactionsForMonth(store.selectedMonth)
+
+        let dateFmt = DateFormatter()
+        dateFmt.locale = Locale(identifier: "pt_BR")
+        dateFmt.dateFormat = "dd/MM"
+
+        var items: [InvoiceStripChipItem] = []
+        var seen = Set<String>()
+
+        for card in store.activeCreditCards {
+            // 1. Fatura com vencimento no mês selecionado
+            if let dueSum = store.invoiceSummary(for: card.id, year: selYear, month: selMonth),
+               dueSum.totalAmount > 0.001 || dueSum.status == .paid {
+                let key = "\(card.id.uuidString)|\(selYM)"
+                if seen.insert(key).inserted {
+                    items.append(InvoiceStripChipItem(
+                        id: key,
+                        card: card,
+                        yearMonthKey: selYM,
+                        summary: dueSum,
+                        isDueInSelectedMonth: true,
+                        dueDayText: dateFmt.string(from: dueSum.dueDate)
+                    ))
+                }
+            }
+
+            // 2. Faturas em formação (compras deste mês que vencem em outro ciclo, ex: mês seguinte)
+            let formingKeys = Set(monthTxs.compactMap { tx -> Int? in
+                guard tx.isCreditCardExpense, tx.creditCardId == card.id else { return nil }
+                return tx.creditCardInvoiceYearMonthKey
+            }).sorted()
+
+            for ym in formingKeys where ym != selYM {
+                let key = "\(card.id.uuidString)|\(ym)"
+                guard seen.insert(key).inserted else { continue }
+                let comps = CreditCardEngine.yearMonthComponents(fromKey: ym)
+                if let formSum = store.invoiceSummary(for: card.id, year: comps.year, month: comps.month),
+                   formSum.totalAmount > 0.001 || formSum.status == .paid {
+                    items.append(InvoiceStripChipItem(
+                        id: key,
+                        card: card,
+                        yearMonthKey: ym,
+                        summary: formSum,
+                        isDueInSelectedMonth: false,
+                        dueDayText: dateFmt.string(from: formSum.dueDate)
+                    ))
+                }
+            }
+        }
+        return items.sorted { a, b in
+            if a.isDueInSelectedMonth != b.isDueInSelectedMonth { return a.isDueInSelectedMonth }
+            if a.yearMonthKey != b.yearMonthKey { return a.yearMonthKey < b.yearMonthKey }
+            return a.card.name < b.card.name
+        }
+    }
+
+    @ViewBuilder
+    private var invoiceStatusStrip: some View {
+        let chips = invoiceStripChips
+        if !chips.isEmpty {
+            let dueChips = chips.filter(\.isDueInSelectedMonth)
+            let formingChips = chips.filter { !$0.isDueInSelectedMonth }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    if !dueChips.isEmpty {
+                        Text("Vencem no mês:")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(dueChips) { item in
+                            invoiceStripChipButton(item)
+                        }
+                    }
+
+                    if !dueChips.isEmpty && !formingChips.isEmpty {
+                        Divider().frame(height: 18).opacity(0.45)
+                    }
+
+                    if !formingChips.isEmpty {
+                        Text("Em formação:")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(formingChips) { item in
+                            invoiceStripChipButton(item)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(colorScheme == .dark ? Color(hex: "#1E1E22") : FinSenseTheme.nestedSurface(for: colorScheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(FinSenseTheme.cardBorder(for: colorScheme), lineWidth: FinSenseTheme.hairlineWidth)
+            )
+        }
+    }
+
+    private func invoiceStripChipButton(_ item: InvoiceStripChipItem) -> some View {
+        let status = item.summary.status
+        let statusLabel: String = {
+            switch status {
+            case .paid: return "Paga"
+            case .closed: return "Fechada"
+            case .open: return "Aberta"
+            }
+        }()
+        let statusColor: Color = {
+            switch status {
+            case .paid: return Color(hex: "#10B981")
+            case .closed: return Color(hex: "#F59E0B")
+            case .open: return Color(hex: "#94A3B8")
+            }
+        }()
+        let iconName = status == .paid ? "checkmark.circle.fill" : (status == .closed ? "exclamationmark.circle.fill" : "creditcard.fill")
+
+        return Button {
+            store.selectedCreditCardIdForDetail = item.card.id
+            store.selectedCreditCardInvoiceKeyForDetail = item.yearMonthKey
+            store.selectedDestination = .creditCards
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: iconName)
+                    .font(.caption2)
+                    .foregroundStyle(statusColor)
+                Text("\(item.card.name) (Venc. \(item.dueDayText))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("· \(statusLabel) ·")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(statusColor)
+                Text(BRLFormatters.currency(item.summary.totalAmount))
+                    .font(.caption.monospacedDigit().weight(.bold))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(statusColor.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(statusColor.opacity(0.24), lineWidth: 0.75)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .help("Abrir fatura de \(item.card.name) (Venc. \(item.dueDayText)) em Cartões de Crédito.")
+    }
+}
+
+public enum TransactionsViewMode: String, CaseIterable, Identifiable {
+    case competence = "Competência"
+    case cash = "Caixa / Conferência"
+    public var id: String { rawValue }
 }
 
 private struct TransactionRowCardView: View {
@@ -1491,39 +1682,69 @@ private struct TransactionRowCardView: View {
 
                 // Paid / Received Status & Action Button (fixed position)
                 if tx.isCreditCardExpense {
+                    let invoiceComps: (year: Int, month: Int)? = {
+                        if let ym = tx.creditCardInvoiceYearMonthKey {
+                            return CreditCardEngine.yearMonthComponents(fromKey: ym)
+                        }
+                        if let cid = tx.creditCardId, let card = store.creditCard(for: cid) {
+                            let alloc = CreditCardEngine.allocateInvoice(forPurchaseDate: tx.date, card: card, calendar: store.calendar)
+                            return (alloc.year, alloc.month)
+                        }
+                        return nil
+                    }()
                     let invoiceSum: CreditCardInvoiceSummary? = {
-                        guard let cid = tx.creditCardId, let ym = tx.creditCardInvoiceYearMonthKey else { return nil }
-                        let comps = CreditCardEngine.yearMonthComponents(fromKey: ym)
+                        guard let cid = tx.creditCardId, let comps = invoiceComps else { return nil }
                         return store.invoiceSummary(for: cid, year: comps.year, month: comps.month)
                     }()
                     let invStatus = invoiceSum?.status ?? .open
-                    let invColor = Color(hex: invStatus.colorHex)
+                    let shortLabel = invoiceComps.map { CreditCardEngine.shortInvoiceLabel(year: $0.year, month: $0.month, calendar: store.calendar) } ?? ""
+                    let badgeText: String = {
+                        switch invStatus {
+                        case .open:
+                            return shortLabel.isEmpty ? "Fatura · Aberta" : "Fatura \(shortLabel) · Aberta"
+                        case .closed:
+                            return shortLabel.isEmpty ? "Fatura · Fechada" : "Fatura \(shortLabel) · Fechada"
+                        case .paid:
+                            return shortLabel.isEmpty ? "Fatura · Paga ✓" : "Fatura \(shortLabel) · Paga ✓"
+                        }
+                    }()
+                    let badgeColor: Color = {
+                        switch invStatus {
+                        case .open: return Color(hex: "#94A3B8")
+                        case .closed: return Color(hex: "#F59E0B")
+                        case .paid: return Color(hex: "#10B981")
+                        }
+                    }()
 
                     Button {
                         if let cid = tx.creditCardId {
                             store.selectedCreditCardIdForDetail = cid
                         }
+                        if let comps = invoiceComps {
+                            store.selectedCreditCardInvoiceKeyForDetail = comps.year * 100 + comps.month
+                        }
                         store.selectedDestination = .creditCards
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: invStatus.iconSymbol)
-                            Text(invStatus == .paid ? "Fatura Paga" : "Na Fatura (\(invStatus.rawValue))")
-                                .font(.caption.weight(.semibold))
+                            Image(systemName: invStatus == .paid ? "checkmark.circle.fill" : (invStatus == .closed ? "exclamationmark.circle" : "creditcard"))
+                                .font(.caption2)
+                            Text(badgeText)
+                                .font(.caption.weight(.medium))
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(
                             Capsule()
-                                .fill(invColor.opacity(0.12))
+                                .fill(badgeColor.opacity(invStatus == .open ? 0.10 : 0.12))
                                 .overlay(
                                     Capsule()
-                                        .strokeBorder(invColor.opacity(0.30), lineWidth: 0.75)
+                                        .strokeBorder(badgeColor.opacity(invStatus == .open ? 0.22 : 0.30), lineWidth: 0.75)
                                 )
                         )
-                        .foregroundStyle(invColor)
+                        .foregroundStyle(badgeColor)
                     }
                     .buttonStyle(.plain)
-                    .help("Compra lançada no cartão de crédito. Clique para abrir a fatura correspondente.")
+                    .help("Compra lançada no cartão de crédito (não exige pagamento avulso). Clique para abrir a fatura correspondente.")
                 } else {
                     Button(action: onTapPaymentAction) {
                         let buttonLabel: String = {

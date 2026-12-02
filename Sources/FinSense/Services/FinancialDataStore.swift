@@ -419,6 +419,7 @@ public final class FinancialDataStore: ObservableObject {
         didSet { invalidateDerivedCaches() }
     }
     @Published public var selectedCreditCardIdForDetail: UUID? = nil
+    @Published public var selectedCreditCardInvoiceKeyForDetail: Int? = nil
     @Published public var categories: [CategoryItem] = [] {
         didSet { invalidateDerivedCaches() }
     }

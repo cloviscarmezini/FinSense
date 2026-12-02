@@ -66,6 +66,9 @@ public struct CreditCardsView: View {
         .onChange(of: store.selectedCreditCardIdForDetail) { _, _ in
             syncSelectedCardAndMonth(resetMonthIfNeeded: true)
         }
+        .onChange(of: store.selectedCreditCardInvoiceKeyForDetail) { _, _ in
+            syncSelectedCardAndMonth(resetMonthIfNeeded: true)
+        }
         .sheet(isPresented: $showCreateCardSheet) {
             CreditCardEditorSheet(store: store, existingCard: nil)
         }
@@ -145,6 +148,12 @@ public struct CreditCardsView: View {
         }
         guard let card = activeCard else { return }
         let months = store.allRelevantInvoiceMonths(for: card.id)
+        if let requestedKey = store.selectedCreditCardInvoiceKeyForDetail,
+           months.contains(where: { $0.key == requestedKey }) {
+            selectedMonthKey = requestedKey
+            store.selectedCreditCardInvoiceKeyForDetail = nil
+            return
+        }
         if resetMonthIfNeeded || !months.contains(where: { $0.key == selectedMonthKey }) {
             let currentAllocated = CreditCardEngine.allocateInvoice(forPurchaseDate: Date(), card: card).yearMonthKey
             if months.contains(where: { $0.key == currentAllocated }) {
