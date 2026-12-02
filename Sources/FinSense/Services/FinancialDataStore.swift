@@ -777,14 +777,45 @@ public final class FinancialDataStore: ObservableObject {
     public func migrateLegacyDataToMainProfileIfNeeded() -> Bool {
         var mutated = false
 
-        // 1. Garantir exatamente um perfil principal
+        // 1. Garantir exatamente um perfil principal (mesclando eventuais duplicados de importação/sync)
         if let firstMainIdx = profiles.firstIndex(where: { $0.isMain }) {
+            let canonicalMainId = profiles[firstMainIdx].id
+            var duplicateMainIds: Set<UUID> = []
             for idx in profiles.indices where idx != firstMainIdx && profiles[idx].isMain {
-                profiles[idx].isMain = false
+                duplicateMainIds.insert(profiles[idx].id)
+            }
+            if !duplicateMainIds.isEmpty {
+                for i in accounts.indices {
+                    if let pid = accounts[i].profileId, duplicateMainIds.contains(pid) {
+                        accounts[i].profileId = canonicalMainId
+                    }
+                }
+                for i in transactions.indices {
+                    if let pid = transactions[i].profileId, duplicateMainIds.contains(pid) {
+                        transactions[i].profileId = canonicalMainId
+                    }
+                    if let tpid = transactions[i].targetProfileId, duplicateMainIds.contains(tpid) {
+                        transactions[i].targetProfileId = canonicalMainId
+                    }
+                }
+                for i in provisions.indices {
+                    if let pid = provisions[i].profileId, duplicateMainIds.contains(pid) {
+                        provisions[i].profileId = canonicalMainId
+                    }
+                }
+                for i in categoryQuotas.indices {
+                    if let pid = categoryQuotas[i].profileId, duplicateMainIds.contains(pid) {
+                        categoryQuotas[i].profileId = canonicalMainId
+                    }
+                }
+                if duplicateMainIds.contains(activeProfileId) {
+                    activeProfileId = canonicalMainId
+                }
+                profiles.removeAll { duplicateMainIds.contains($0.id) }
                 mutated = true
             }
-            if profiles[firstMainIdx].isArchived {
-                profiles[firstMainIdx].isArchived = false
+            if let mainIdx = profiles.firstIndex(where: { $0.id == canonicalMainId }), profiles[mainIdx].isArchived {
+                profiles[mainIdx].isArchived = false
                 mutated = true
             }
         } else {
@@ -1876,14 +1907,20 @@ public final class FinancialDataStore: ObservableObject {
             }
         }
         func remapProfileId(_ rawId: UUID?) -> UUID? {
-            guard let rawId else { return nil }
-            return profileIdMap[rawId] ?? rawId
+            guard let rawId else { return localMainProfileId }
+            if let mapped = profileIdMap[rawId] { return mapped }
+            if rawId == snapshotMainProfileId, let localMainProfileId { return localMainProfileId }
+            return rawId
         }
         let sourceAccountsById = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0) })
         var accountIdMap: [UUID: UUID] = [:]
         var existingAccById = Set(accounts.map(\.id))
         var existingAccByKey: [String: UUID] = [:]
+        let fallbackMain = localMainProfileId ?? mainProfileId
         for acc in accounts {
+            let pKey = (acc.profileId ?? fallbackMain).uuidString
+            existingAccByKey["\(pKey)|\(Self.normalizeKey(acc.name))|\(acc.bankPresetId ?? "")"] = acc.id
+            existingAccByKey["\(pKey)|\(Self.normalizeKey(acc.name))"] = acc.id
             existingAccByKey["\(Self.normalizeKey(acc.name))|\(acc.bankPresetId ?? "")"] = acc.id
             existingAccByKey[Self.normalizeKey(acc.name)] = acc.id
         }
@@ -1935,11 +1972,16 @@ public final class FinancialDataStore: ObservableObject {
         if selectedTargets.contains(.accounts) {
             for srcAcc in snapshot.accounts {
                 guard isProfileAllowed(srcAcc.profileId) else { continue }
+                let remappedPid = (remapProfileId(srcAcc.profileId) ?? fallbackMain).uuidString
+                let profileScopedExactKey = "\(remappedPid)|\(Self.normalizeKey(srcAcc.name))|\(srcAcc.bankPresetId ?? "")"
+                let profileScopedNameKey = "\(remappedPid)|\(Self.normalizeKey(srcAcc.name))"
                 let exactKey = "\(Self.normalizeKey(srcAcc.name))|\(srcAcc.bankPresetId ?? "")"
                 if existingAccById.contains(srcAcc.id) {
                     accountIdMap[srcAcc.id] = srcAcc.id
                     res.skippedDuplicatesTotal += 1
-                } else if let matchedId = existingAccByKey[exactKey] {
+                } else if let matchedId = existingAccByKey[profileScopedExactKey]
+                            ?? existingAccByKey[profileScopedNameKey]
+                            ?? existingAccByKey[exactKey] {
                     accountIdMap[srcAcc.id] = matchedId
                     res.skippedDuplicatesTotal += 1
                 } else {
@@ -1948,6 +1990,8 @@ public final class FinancialDataStore: ObservableObject {
                     importedAcc.customImagePath = restoreAssetIfAvailable(originalPath: srcAcc.customImagePath)
                     accounts.append(importedAcc)
                     existingAccById.insert(importedAcc.id)
+                    existingAccByKey[profileScopedExactKey] = importedAcc.id
+                    existingAccByKey[profileScopedNameKey] = importedAcc.id
                     existingAccByKey[exactKey] = importedAcc.id
                     existingAccByKey[Self.normalizeKey(importedAcc.name)] = importedAcc.id
                     accountIdMap[srcAcc.id] = importedAcc.id

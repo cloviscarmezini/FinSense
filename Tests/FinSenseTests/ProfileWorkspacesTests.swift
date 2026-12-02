@@ -442,4 +442,33 @@ final class ProfileWorkspacesTests: XCTestCase {
         XCTAssertTrue(dst.transactions.isEmpty)
         XCTAssertEqual(dst.activeProfileId, dst.mainProfileId)
     }
+
+    func testImportMergesGlobalAccountAndNeverCreatesDuplicateGlobalAccount() throws {
+        let src = makeIsolatedStore()
+        let refDate = date(year: 2026, month: 12, day: 10)
+        let srcGlobalAcc = BankAccount(name: "Conta Principal", bankPresetId: "itau", initialBalance: 1_000.0, profileId: src.mainProfileId)
+        src.accounts.append(srcGlobalAcc)
+        let catId = src.fallbackCategoryId(for: .expense)
+        _ = src.createTransaction(
+            name: "Compra Global", amount: 120.0, date: refDate, type: .expense, isPaid: true,
+            categoryId: catId, accountId: srcGlobalAcc.id, referenceNow: refDate, profileId: src.mainProfileId
+        )
+
+        let exportedJSON = try XCTUnwrap(src.exportGranularDatabaseJSON())
+
+        // Base destino já possui uma conta global "Conta Principal" com bankPresetId diferente (nil)
+        let dst = makeIsolatedStore()
+        let dstGlobalAcc = BankAccount(name: "Conta Principal", bankPresetId: nil, initialBalance: 500.0, profileId: dst.mainProfileId)
+        dst.accounts.append(dstGlobalAcc)
+
+        let pkg = try dst.prepareDatabaseImportPackage(from: exportedJSON)
+        _ = dst.executeSelectiveDatabaseImportSync(package: pkg, selectedTargets: Set(ExportDataTarget.allCases))
+
+        // Não deve criar segunda conta global nem segundo perfil principal
+        XCTAssertEqual(dst.profiles.filter(\.isMain).count, 1)
+        XCTAssertEqual(dst.accounts.count, 1)
+        XCTAssertEqual(dst.accounts.first?.id, dstGlobalAcc.id)
+        XCTAssertEqual(dst.transactions.first?.accountId, dstGlobalAcc.id)
+        XCTAssertEqual(dst.transactions.first?.profileId, dst.mainProfileId)
+    }
 }
