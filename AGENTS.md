@@ -63,6 +63,10 @@ FinSense (macOS App)
 ### 2.1. Cartão de Crédito: Regra de Ouro (Competência vs. Caixa)
 - **Regime de Competência (Quando o gasto acontece):**
   - Todas as despesas efetuadas com Cartão de Crédito são contabilizadas na data da compra para gráficos de consumo por categoria, tetos orçamentários (`CategoryProvision`), cotas específicas (`CategoryQuotaRule`) e relatórios mensais.
+- **Clareza Visual em Transações (`TransactionsView`):**
+  - Badges explícitas de ciclo na linha da transação (`Fatura Mar/27 · Aberta` em cinza-ardósia passivo, `Fatura Fev/27 · Fechada` em âmbar suave e `Fatura Jan/27 · Paga ✓` em esmeralda discreto), diferenciando visualmente compras no cartão de pendências de caixa avulsas.
+  - Faixa compacta de *Status das Faturas* abaixo dos filtros separando faturas com vencimento no mês selecionado das faturas em formação, com clique direto para a fatura correspondente em `CreditCardsView`.
+  - Alternador `Competência` (padrão) vs. `Caixa / Conferência` (oculta compras individuais no cartão e exibe apenas o pagamento consolidado da fatura).
 - **Regime de Caixa (Quando o dinheiro sai da conta):**
   - Compras no cartão **NÃO debitam** o saldo consolidado bancário nem a conta bancária no momento da compra.
   - A saída real de caixa ocorre **estritamente na data do pagamento da fatura** (`isCreditCardInvoicePayment = true`).
