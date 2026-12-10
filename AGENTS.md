@@ -224,6 +224,13 @@ FinSense (macOS App)
   - **Contabilizar nos cálculos (`includeInCalculations`):** permite ocultar o investimento do Saldo Consolidado (`showInConsolidated = false`), mas mantê-lo contabilizado nas projeções de caixa (`"Saldo em 31/XX"`, `buildUnifiedFinancialKPISummary`, `accumulatedConsolidatedBalance` e `expectedMonthEndCashBalance`), evitando dupla contagem em resgates futuros agendados.
   - Ativar `showInConsolidated` habilita automaticamente `includeInCalculations`; desativar `includeInCalculations` desativa também `showInConsolidated`. Na decodificação de JSONs legados sem `includeInCalculations`, o campo assume o mesmo valor de `showInConsolidated`.
 
+### 2.16. Reconciliação e Visibilidade de Baixas de Cotas Específicas
+- **Coerência Estrita entre Cota, Extrato e Consolidado (`FinancialDataStore.swift`, `CloudSyncService.swift`):**
+  - `quotaEnvelopes(from:in:)` e `quotaRedemptionTransactions(forSeriesId:in:)` avaliam as baixas de cota (`linkedQuotaId`) estritamente pelo mês de `tx.date` (`isInMonth`), evitando que baixas com `linkedQuotaYearMonthKey` divergente sejam contabilizadas em um mês sem aparecer no Extrato correspondente nem distorçam o Saldo Previsto/Consolidado.
+  - `redeemCategoryQuota` vincula `profileId` resolvido da cota/conta/perfil ativo, `transactionOrigin = .quotaAllocation` (para despesas) e `linkedQuotaYearMonthKey` derivado da `effectiveDate` real. `updateTransaction` mantém esses invariantes ao editar data ou conta de uma baixa de cota.
+  - `reconcileQuotaRedemptionTransactionsIfNeeded(recordSyncMutations:)` executa no `loadOrInitialize` e ao aplicar deltas/changes do `CloudSyncService`, reparando transações legadas com `transactionOrigin == .plannedAmortization`, `linkedQuotaYearMonthKey` desalinhado da data ou `profileId` divergente da conta pagadora.
+  - `QuotaRedemptionSheet` e `quotaItemCard` (`DashboardView.swift`) exibem a lista de baixas registradas no mês (`Ver baixas (N)`) com atalho para o Extrato e exclusão direta com estorno, e `TransactionRowCardView` (`TransactionsView.swift`) exibe o selo `"Cota (N un.)"`.
+
 ---
 
 ## 3. Guia de Arquivos e Estrutura de Código

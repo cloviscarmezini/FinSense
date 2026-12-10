@@ -989,7 +989,19 @@ public struct DashboardView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: statusColorHex))
                 .controlSize(.small)
-                .help(isInvestment ? "Realizar aporte bancário no investimento e dar baixa na cota" : "Abrir mini-diálogo pré-preenchido para dar baixa em 1 unidade e lançar despesa real no extrato")
+                .help(isInvestment ? "Realizar aporte bancário no investimento e dar baixa na cota" : "Abrir diálogo para dar baixa ou inspecionar baixas registradas desta cota")
+
+                if quota.consumedUnits > 0 {
+                    Button {
+                        redeemingQuotaEnvelope = quota
+                    } label: {
+                        Label("Ver baixas (\(quota.consumedUnits))", systemImage: "list.bullet.rectangle")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Visualizar ou excluir baixas registradas desta cota neste mês")
+                }
 
                 Spacer()
 
@@ -2033,6 +2045,8 @@ public struct QuotaRedemptionSheet: View {
         let totalRealAmount = Double(units) * actualUnitPrice
         let categoryName = store.category(for: quotaEnvelope.categoryId)?.name ?? "Despesa"
         let investmentName = store.investment(for: quotaEnvelope.linkedInvestmentId)?.name ?? quotaEnvelope.name
+        let monthRedemptions = store.quotaRedemptionTransactions(forSeriesId: quotaEnvelope.seriesId, in: store.selectedMonth)
+        let isSelectedAccountValid = store.activeAccounts.contains(where: { $0.id == selectedAccountId })
 
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
@@ -2176,6 +2190,60 @@ public struct QuotaRedemptionSheet: View {
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
                 }
+
+                if !monthRedemptions.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Baixas registradas neste mês (\(monthRedemptions.count))")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Abrir Extrato") {
+                                dismiss()
+                                store.selectedDestination = .transactions
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption2)
+                        }
+                        ScrollView {
+                            VStack(spacing: 6) {
+                                ForEach(monthRedemptions) { tx in
+                                    let accName = store.account(for: tx.accountId)?.name
+                                        ?? store.creditCard(for: tx.creditCardId)?.name
+                                        ?? "Conta"
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(tx.name)
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                            Text("\(BRLFormatters.shortDate(tx.date)) • \(accName) • \(tx.linkedQuotaUnits ?? 1) un.")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text(BRLFormatters.currency(tx.amount))
+                                            .font(.caption.bold())
+                                            .monospacedDigit()
+                                        Button(role: .destructive) {
+                                            store.deleteTransaction(tx.id, scope: .onlyThis)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color(hex: "#EF4444"))
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("Excluir esta baixa e estornar a cota")
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.035)))
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 130)
+                    }
+                    .padding(.top, 2)
+                }
             }
 
             Divider()
@@ -2189,13 +2257,16 @@ public struct QuotaRedemptionSheet: View {
                 Spacer()
 
                 Button {
+                    let effectiveDate = store.isInMonth(store.effectiveCurrentDate, monthReference: store.selectedMonth)
+                        ? store.effectiveCurrentDate
+                        : store.selectedMonth
                     store.redeemCategoryQuota(
                         seriesId: quotaEnvelope.seriesId,
                         units: isInvestment ? 1 : units,
                         unitPriceOverride: actualUnitPrice,
                         accountId: selectedAccountId,
                         in: store.selectedMonth,
-                        transactionDate: Date(),
+                        transactionDate: effectiveDate,
                         details: notes
                     )
                     dismiss()
@@ -2204,12 +2275,12 @@ public struct QuotaRedemptionSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: accentColorHex))
-                .disabled(store.activeAccounts.isEmpty || actualUnitPrice <= 0)
+                .disabled(store.activeAccounts.isEmpty || !isSelectedAccountValid || actualUnitPrice <= 0)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 460)
+        .frame(width: 480)
         .onAppear {
             if isInvestment {
                 let remaining = quotaEnvelope.totalEstimatedAmount - quotaEnvelope.realizedExpense

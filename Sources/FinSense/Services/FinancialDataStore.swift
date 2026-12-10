@@ -702,6 +702,9 @@ public final class FinancialDataStore: ObservableObject {
             if migrateLegacyDataToMainProfileIfNeeded() {
                 mutatedData = true
             }
+            if reconcileQuotaRedemptionTransactionsIfNeeded() {
+                mutatedData = true
+            }
             for i in 0..<self.transactions.count {
                 if self.transactions[i].transactionOrigin == .investmentDeposit && self.transactions[i].categoryId != aporteCatId {
                     self.transactions[i].categoryId = aporteCatId
@@ -901,6 +904,70 @@ public final class FinancialDataStore: ObservableObject {
         }
 
         return mutated
+    }
+
+    /// Reconcilia baixas de cotas específicas com campos desalinhados (origem suprimida, chave ano-mês divergente da data ou perfil trocado),
+    /// garantindo paridade estrita entre o Card de Cotas, o Extrato e os cálculos de Saldo Consolidado/Previsto.
+    @discardableResult
+    public func reconcileQuotaRedemptionTransactionsIfNeeded(recordSyncMutations: Bool = false) -> Bool {
+        var accountProfileById: [UUID: UUID] = [:]
+        for acc in accounts {
+            if let pid = acc.profileId {
+                accountProfileById[acc.id] = pid
+            }
+        }
+
+        var repairedIds: [UUID] = []
+        for idx in transactions.indices {
+            guard let quotaId = transactions[idx].linkedQuotaId else { continue }
+            var changed = false
+
+            if transactions[idx].transactionOrigin == .plannedAmortization {
+                transactions[idx].transactionOrigin = transactions[idx].linkedInvestmentId != nil
+                    ? .investmentDeposit
+                    : .quotaAllocation
+                changed = true
+            }
+
+            if transactions[idx].linkedEntityID == nil {
+                transactions[idx].linkedEntityID = transactions[idx].linkedInvestmentId ?? quotaId
+                changed = true
+            }
+
+            let comps = calendar.dateComponents([.year, .month], from: transactions[idx].date)
+            if let y = comps.year, let m = comps.month {
+                let dateYMKey = y * 100 + m
+                if transactions[idx].linkedQuotaYearMonthKey != dateYMKey {
+                    transactions[idx].linkedQuotaYearMonthKey = dateYMKey
+                    changed = true
+                }
+            }
+
+            if transactions[idx].creditCardId == nil,
+               transactions[idx].transactionOrigin != .profileTransfer,
+               let accProfileId = accountProfileById[transactions[idx].accountId],
+               transactions[idx].profileId != accProfileId {
+                transactions[idx].profileId = accProfileId
+                changed = true
+            }
+
+            if changed {
+                repairedIds.append(transactions[idx].id)
+            }
+        }
+
+        if !repairedIds.isEmpty {
+            invalidateDerivedCaches()
+            if recordSyncMutations {
+                for txId in repairedIds {
+                    if let updated = transactions.first(where: { $0.id == txId }) {
+                        cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: txId, operation: .upsert, entity: updated)
+                    }
+                }
+            }
+            return true
+        }
+        return false
     }
 
     public func save() {
@@ -4338,6 +4405,23 @@ public final class FinancialDataStore: ObservableObject {
             markAffectedInvoice(cardId: cleanUpdated.creditCardId, ymKey: cleanUpdated.creditCardInvoiceYearMonthKey)
         }
 
+        if let quotaId = cleanUpdated.linkedQuotaId {
+            if cleanUpdated.transactionOrigin == .plannedAmortization {
+                cleanUpdated.transactionOrigin = cleanUpdated.linkedInvestmentId != nil ? .investmentDeposit : .quotaAllocation
+            }
+            if cleanUpdated.linkedEntityID == nil {
+                cleanUpdated.linkedEntityID = cleanUpdated.linkedInvestmentId ?? quotaId
+            }
+            let quotaComps = calendar.dateComponents([.year, .month], from: cleanUpdated.date)
+            if let qy = quotaComps.year, let qm = quotaComps.month {
+                cleanUpdated.linkedQuotaYearMonthKey = qy * 100 + qm
+            }
+            if cleanUpdated.creditCardId == nil,
+               let accProfileId = account(for: cleanUpdated.accountId)?.profileId {
+                cleanUpdated.profileId = accProfileId
+            }
+        }
+
         let baseCleanName = Self.stripInstallmentSuffix(from: cleanUpdated.name)
         let didUserChangeAmount = abs(cleanUpdated.amount - originalBeforeEdit.amount) > 0.005
         transactions[targetIdx] = cleanUpdated
@@ -7464,7 +7548,7 @@ public final class FinancialDataStore: ObservableObject {
     /// Em `Real (Base)`, amortizações planejadas futuras (`.plannedAmortization`) são ocultadas.
     /// Em `Com Planejamento`, tanto as amortizações `.pending` quanto as parcelas `.shadowed` são exibidas.
     public func isTransactionVisibleInCurrentScenario(_ tx: FinancialTransaction) -> Bool {
-        if tx.transactionOrigin == .plannedAmortization {
+        if tx.transactionOrigin == .plannedAmortization && tx.linkedQuotaId == nil {
             guard budgetProjectionScenario == .withPlanning else { return false }
             // Apenas exibe se o item planejado correspondente estiver `.pending`
             for plan in amortizationPlans {
@@ -8702,6 +8786,55 @@ public final class FinancialDataStore: ObservableObject {
         return quotaEnvelopes(from: activeCategoryQuotas, in: monthReference)
     }
 
+    private func matchesQuotaRedemption(
+        _ tx: FinancialTransaction,
+        seriesId: UUID,
+        ruleId: UUID?,
+        quotaType: QuotaType,
+        linkedInvestmentId: UUID?,
+        in monthReference: Date
+    ) -> Bool {
+        guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
+        if tx.linkedQuotaId == seriesId || (ruleId != nil && tx.linkedQuotaId == ruleId) {
+            return isInMonth(tx.date, monthReference: monthReference)
+        }
+        if quotaType == .investment, let linkedInvId = linkedInvestmentId {
+            return tx.linkedInvestmentId == linkedInvId && tx.transactionOrigin == .investmentDeposit && isInMonth(tx.date, monthReference: monthReference)
+        }
+        return false
+    }
+
+    /// Retorna as transações reais vinculadas às baixas de uma Cota Específica no mês de referência.
+    public func quotaRedemptionTransactions(forSeriesId seriesId: UUID, in monthReference: Date) -> [FinancialTransaction] {
+        let targetYear = calendar.component(.year, from: monthReference)
+        let targetMonth = calendar.component(.month, from: monthReference)
+        let targetKey = targetYear * 100 + targetMonth
+
+        let candidates = activeCategoryQuotas
+            .filter { $0.seriesId == seriesId && $0.yearMonthKey <= targetKey }
+            .sorted { a, b in
+                if a.yearMonthKey == b.yearMonthKey { return a.createdAt < b.createdAt }
+                return a.yearMonthKey < b.yearMonthKey
+            }
+        let latest = candidates.last ?? activeCategoryQuotas.first(where: { $0.seriesId == seriesId || $0.id == seriesId })
+        let quotaType = latest?.quotaType ?? .expense
+        let linkedInvId = latest?.linkedInvestmentId
+        let ruleId = latest?.id
+
+        return activeTransactions
+            .filter {
+                matchesQuotaRedemption(
+                    $0,
+                    seriesId: seriesId,
+                    ruleId: ruleId,
+                    quotaType: quotaType,
+                    linkedInvestmentId: linkedInvId,
+                    in: monthReference
+                )
+            }
+            .sorted { $0.date > $1.date }
+    }
+
     /// Calcula os envelopes de cotas a partir de uma coleção de regras fornecida.
     public func quotaEnvelopes(
         from rulesPool: [CategoryQuotaRule],
@@ -8757,17 +8890,14 @@ public final class FinancialDataStore: ObservableObject {
             guard effectiveQty > 0 && effectiveUnitPrice > 0 else { continue }
 
             let redemptionTxs = activeTransactions.filter { tx in
-                guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
-                if tx.linkedQuotaId == seriesId {
-                    if let quotaMonthKey = tx.linkedQuotaYearMonthKey {
-                        return quotaMonthKey == targetKey
-                    }
-                    return isInMonth(tx.date, monthReference: monthReference)
-                }
-                if latest.quotaType == .investment, let linkedInvId = latest.linkedInvestmentId {
-                    return tx.linkedInvestmentId == linkedInvId && tx.transactionOrigin == .investmentDeposit && isInMonth(tx.date, monthReference: monthReference)
-                }
-                return false
+                matchesQuotaRedemption(
+                    tx,
+                    seriesId: seriesId,
+                    ruleId: latest.id,
+                    quotaType: latest.quotaType,
+                    linkedInvestmentId: latest.linkedInvestmentId,
+                    in: monthReference
+                )
             }
 
             let consumedUnits = redemptionTxs.reduce(0) { $0 + max(1, $1.linkedQuotaUnits ?? 1) }
@@ -8811,13 +8941,11 @@ public final class FinancialDataStore: ObservableObject {
         details: String = ""
     ) -> FinancialTransaction? {
         let targetMonth = monthReference ?? selectedMonth
-        let targetYear = calendar.component(.year, from: targetMonth)
-        let targetMonthNum = calendar.component(.month, from: targetMonth)
-        let targetKey = targetYear * 100 + targetMonthNum
-
         let allActiveQuotas = allQuotaEnvelopes(for: targetMonth)
-        let activeEnvelope = allActiveQuotas.first(where: { $0.seriesId == seriesId })
-        let fallbackRule = categoryQuotas.first(where: { $0.seriesId == seriesId })
+        let activeEnvelope = allActiveQuotas.first(where: { $0.seriesId == seriesId || $0.rule.id == seriesId })
+        let fallbackRule = activeCategoryQuotas.first(where: { $0.seriesId == seriesId || $0.id == seriesId })
+            ?? categoryQuotas.first(where: { $0.seriesId == seriesId || $0.id == seriesId })
+        let canonicalSeriesId = activeEnvelope?.seriesId ?? fallbackRule?.seriesId ?? seriesId
 
         let isInvestment = (activeEnvelope?.quotaType ?? fallbackRule?.quotaType) == .investment
         let linkedInvId = activeEnvelope?.linkedInvestmentId ?? fallbackRule?.linkedInvestmentId
@@ -8847,6 +8975,9 @@ public final class FinancialDataStore: ObservableObject {
                 return targetMonth
             }
         }()
+        let effectiveYear = calendar.component(.year, from: effectiveDate)
+        let effectiveMonth = calendar.component(.month, from: effectiveDate)
+        let effectiveTargetKey = effectiveYear * 100 + effectiveMonth
 
         let txTitle: String = {
             if isInvestment {
@@ -8863,7 +8994,11 @@ public final class FinancialDataStore: ObservableObject {
             return "Baixa de cota específica: \(cleanUnits) un. × \(BRLFormatters.currency(actualUnitPrice))"
         }()
 
-        let txOrigin: TransactionOrigin = isInvestment ? .investmentDeposit : .standard
+        let txOrigin: TransactionOrigin = isInvestment ? .investmentDeposit : .quotaAllocation
+        let resolvedProfileId = activeEnvelope?.rule.profileId
+            ?? fallbackRule?.profileId
+            ?? account(for: accountId)?.profileId
+            ?? activeProfileId
 
         let tx = FinancialTransaction(
             name: txTitle,
@@ -8877,13 +9012,15 @@ public final class FinancialDataStore: ObservableObject {
             ignoreInConsolidated: false,
             recurrenceMode: .single,
             linkedInvestmentId: isInvestment ? linkedInvId : nil,
-            linkedQuotaId: seriesId,
+            linkedQuotaId: canonicalSeriesId,
             linkedQuotaUnits: cleanUnits,
-            linkedQuotaYearMonthKey: targetKey,
+            linkedQuotaYearMonthKey: effectiveTargetKey,
             transactionOrigin: txOrigin,
-            linkedEntityID: isInvestment ? linkedInvId : nil
+            linkedEntityID: isInvestment ? linkedInvId : canonicalSeriesId,
+            profileId: resolvedProfileId
         )
         transactions.append(tx)
+        sortTransactions()
 
         if isInvestment, let invId = linkedInvId, let idx = investments.firstIndex(where: { $0.id == invId }) {
             investments[idx].balance += totalAmount

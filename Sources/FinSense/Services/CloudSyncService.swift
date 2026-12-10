@@ -811,6 +811,8 @@ public final class CloudSyncService: ObservableObject {
             applyDeltasToLocalStore(deltas, tombstones: response.tombstones ?? [], into: store)
         } else {
             _ = store.migrateLegacyDataToMainProfileIfNeeded()
+            _ = store.reconcileQuotaRedemptionTransactionsIfNeeded(recordSyncMutations: true)
+            store.invalidateDerivedCaches()
             store.save()
         }
     }
@@ -1017,6 +1019,8 @@ public final class CloudSyncService: ObservableObject {
         }
 
         _ = store.migrateLegacyDataToMainProfileIfNeeded()
+        _ = store.reconcileQuotaRedemptionTransactionsIfNeeded(recordSyncMutations: true)
+        store.invalidateDerivedCaches()
         store.save()
     }
 

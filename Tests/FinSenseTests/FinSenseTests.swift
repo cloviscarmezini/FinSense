@@ -5901,4 +5901,186 @@ final class FinSenseTests: XCTestCase {
         XCTAssertTrue(cal.isDate(updatedSingleTx.date, inSameDayAs: futureDateInMonth), "Editar a data de uma transação para o futuro deve preservar a nova data escolhida")
         XCTAssertGreaterThan(store.dataRevision, revBeforeEdit, "dataRevision deve incrementar imediatamente para atualizar os componentes em real time")
     }
+
+    func testQuotaRedemptionVisibilityAcrossMonthsProfilesAndReconciliation() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = FinancialDataStore(customDirectory: tempDir)
+        let cal = store.calendar
+        let nov2026 = cal.date(from: DateComponents(year: 2026, month: 11, day: 10))!
+        let dec2026 = cal.date(from: DateComponents(year: 2026, month: 12, day: 10))!
+        store.simulatedCurrentDate = dec2026
+        store.selectedMonth = dec2026
+
+        let globalAccount = BankAccount(name: "Banco Global", initialBalance: 1000.0, profileId: store.mainProfileId)
+        store.accounts = [globalAccount]
+        let secondaryProfile = store.createSecondaryProfile(name: "Pessoal")
+        let secondaryWallet = store.internalWalletAccount(for: secondaryProfile.id)!
+        store.transactions.append(
+            FinancialTransaction(
+                name: "Saldo Inicial Pessoal",
+                amount: 500.0,
+                date: dec2026,
+                type: .income,
+                isPaid: true,
+                categoryId: store.fallbackCategoryId(for: .income),
+                accountId: secondaryWallet.id,
+                profileId: secondaryProfile.id
+            )
+        )
+
+        let expCat = store.fallbackCategoryId(for: .expense)
+
+        // 1. Cota no perfil secundário + baixa via redeemCategoryQuota mantém profileId, .quotaAllocation e linkedQuotaYearMonthKey coerentes
+        store.switchActiveProfile(to: secondaryProfile.id)
+        let secQuota = store.saveCategoryQuota(
+            categoryId: expCat,
+            name: "Suplemento",
+            iconSymbol: "pills.fill",
+            plannedQuantity: 4,
+            estimatedUnitPrice: 50.0,
+            for: dec2026,
+            repeatForFutureMonths: true
+        )
+        let secTx = try XCTUnwrap(
+            store.redeemCategoryQuota(
+                seriesId: secQuota.seriesId,
+                units: 1,
+                unitPriceOverride: 50.0,
+                accountId: secondaryWallet.id,
+                in: dec2026,
+                transactionDate: dec2026
+            )
+        )
+        XCTAssertEqual(secTx.profileId, secondaryProfile.id)
+        XCTAssertEqual(secTx.transactionOrigin, .quotaAllocation)
+        XCTAssertEqual(secTx.linkedEntityID, secQuota.seriesId)
+        XCTAssertEqual(secTx.linkedQuotaYearMonthKey, 202612)
+        XCTAssertTrue(store.transactionsForMonth(dec2026).contains(where: { $0.id == secTx.id }))
+        XCTAssertEqual(store.quotaRedemptionTransactions(forSeriesId: secQuota.seriesId, in: dec2026).count, 1)
+        XCTAssertEqual(store.totalCheckingBalanceNow, 450.0, accuracy: 0.01)
+
+        // 2. Cota no perfil Principal com 3 baixas legadas corrompidas vindas de sync:
+        //    - tx1: origin = .plannedAmortization (estava oculta no cenário Real) e linkedQuotaYearMonthKey = 202611 enquanto date = dec2026
+        //    - tx2: linkedQuotaYearMonthKey = 202612 enquanto date = nov2026 (antes fazia o card de dez contar item inexistente no extrato de dez)
+        //    - tx3: profileId errado (secondaryProfile) apesar de debitar globalAccount
+        store.switchActiveProfile(to: store.mainProfileId)
+        let mainQuota = store.saveCategoryQuota(
+            categoryId: expCat,
+            name: "Galão de Água",
+            iconSymbol: "drop.fill",
+            plannedQuantity: 5,
+            estimatedUnitPrice: 20.0,
+            for: nov2026,
+            repeatForFutureMonths: true
+        )
+
+        let tx1 = FinancialTransaction(
+            id: UUID(),
+            name: "Galão de Água (1 un.)",
+            amount: 20.0,
+            date: dec2026,
+            type: .expense,
+            isPaid: true,
+            categoryId: expCat,
+            accountId: globalAccount.id,
+            linkedQuotaId: mainQuota.seriesId,
+            linkedQuotaUnits: 1,
+            linkedQuotaYearMonthKey: 202611,
+            transactionOrigin: .plannedAmortization,
+            profileId: store.mainProfileId
+        )
+        let tx2 = FinancialTransaction(
+            id: UUID(),
+            name: "Galão de Água (1 un.)",
+            amount: 20.0,
+            date: nov2026,
+            type: .expense,
+            isPaid: true,
+            categoryId: expCat,
+            accountId: globalAccount.id,
+            linkedQuotaId: mainQuota.seriesId,
+            linkedQuotaUnits: 1,
+            linkedQuotaYearMonthKey: 202612,
+            transactionOrigin: .quotaAllocation,
+            profileId: store.mainProfileId
+        )
+        let tx3 = FinancialTransaction(
+            id: UUID(),
+            name: "Galão de Água (1 un.)",
+            amount: 20.0,
+            date: dec2026,
+            type: .expense,
+            isPaid: true,
+            categoryId: expCat,
+            accountId: globalAccount.id,
+            linkedQuotaId: mainQuota.seriesId,
+            linkedQuotaUnits: 1,
+            linkedQuotaYearMonthKey: 202612,
+            transactionOrigin: .quotaAllocation,
+            profileId: secondaryProfile.id
+        )
+
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.dateEncodingStrategy = .iso8601
+
+        func makeChange(for tx: FinancialTransaction) throws -> SyncMutationDTO {
+            let data = try encoder.encode(tx)
+            let dict = try JSONDecoder().decode([String: AnyCodableValue].self, from: data)
+            return SyncMutationDTO(
+                mutationId: UUID(),
+                entityName: "financial_transactions",
+                entityId: tx.id,
+                operation: "INSERT",
+                timestamp: ISO8601DateFormatter().string(from: Date()),
+                data: dict
+            )
+        }
+
+        let response = SyncPushPullResponse(
+            latestRevision: 100,
+            appliedMutationIds: [],
+            serverChanges: [try makeChange(for: tx1), try makeChange(for: tx2), try makeChange(for: tx3)],
+            deltas: nil,
+            tombstones: nil
+        )
+        let decoder = BackendAPIClient.makeFlexibleDateDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        for change in response.serverChanges ?? [] {
+            if let dataMap = change.data, let rawData = try? JSONEncoder().encode(dataMap) {
+                let decoded = try decoder.decode(FinancialTransaction.self, from: rawData)
+                store.transactions.append(decoded)
+            }
+        }
+        _ = store.migrateLegacyDataToMainProfileIfNeeded()
+        _ = store.reconcileQuotaRedemptionTransactionsIfNeeded()
+
+        // Verifica auto-reparo e coerência total entre Extrato, Card da Cota e Saldo Consolidado em Dezembro:
+        let healed1 = try XCTUnwrap(store.transactions.first(where: { $0.id == tx1.id }))
+        let healed2 = try XCTUnwrap(store.transactions.first(where: { $0.id == tx2.id }))
+        let healed3 = try XCTUnwrap(store.transactions.first(where: { $0.id == tx3.id }))
+        XCTAssertEqual(healed1.transactionOrigin, .quotaAllocation)
+        XCTAssertEqual(healed1.linkedQuotaYearMonthKey, 202612)
+        XCTAssertEqual(healed2.linkedQuotaYearMonthKey, 202611)
+        XCTAssertEqual(healed3.profileId, store.mainProfileId)
+
+        let decTxs = store.transactionsForMonth(dec2026).filter { store.isTransactionVisibleInCurrentScenario($0) }
+        XCTAssertEqual(decTxs.filter { $0.linkedQuotaId == mainQuota.seriesId }.count, 2, "Dezembro deve exibir exatamente as 2 baixas datadas em Dezembro (sem ocultar tx1 nem tx3)")
+        let decEnvelope = try XCTUnwrap(store.allQuotaEnvelopes(for: dec2026).first(where: { $0.seriesId == mainQuota.seriesId }))
+        XCTAssertEqual(decEnvelope.consumedUnits, 2, "Card da cota de Dezembro deve contar estritamente as 2 baixas visíveis em Dezembro")
+        XCTAssertEqual(decEnvelope.remainingProvision, 60.0, accuracy: 0.01)
+
+        let novEnvelope = try XCTUnwrap(store.allQuotaEnvelopes(for: nov2026).first(where: { $0.seriesId == mainQuota.seriesId }))
+        XCTAssertEqual(novEnvelope.consumedUnits, 1, "Novembro deve contar a 1 baixa datada em Novembro")
+
+        // Saldo Consolidado Atual = 1000 - (20 * 3) = 940; Saldo Projetado Dezembro sem orçamento = 940; Com cotas restantes (60) = 880
+        let decKPI = store.buildUnifiedFinancialKPISummary(referenceDate: dec2026, isAnnual: false, referenceNow: dec2026)
+        XCTAssertEqual(store.totalConsolidatedPatrimonyNow, 940.0, accuracy: 0.01)
+        XCTAssertEqual(decKPI.projectedAccountBalance, 940.0, accuracy: 0.01)
+        XCTAssertEqual(decKPI.specificQuotasRemaining, 60.0, accuracy: 0.01)
+        XCTAssertEqual(decKPI.balanceIfAllBudgetsConsumed, 880.0, accuracy: 0.01)
+    }
 }

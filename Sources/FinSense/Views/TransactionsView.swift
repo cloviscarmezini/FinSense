@@ -1400,6 +1400,15 @@ private struct TransactionRowCardView: View {
                                 .foregroundStyle(FinSenseTheme.amber)
                         }
 
+                        if tx.linkedQuotaId != nil && tx.effectiveOrigin != .investmentDeposit {
+                            Label("Cota (\(tx.linkedQuotaUnits ?? 1) un.)", systemImage: "square.stack.3d.up.fill")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color(hex: "#0EA5E9").opacity(0.14)))
+                                .foregroundStyle(Color(hex: "#0EA5E9"))
+                        }
+
                         if tx.isCreditCardInvoicePayment {
                             Label("Pagamento de Fatura", systemImage: "creditcard.and.123")
                                 .font(.caption2.bold())
