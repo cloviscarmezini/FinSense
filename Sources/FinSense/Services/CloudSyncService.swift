@@ -1138,6 +1138,7 @@ public final class CloudSyncService: ObservableObject {
             await processBatch(items: creditCards, entityName: "credit_cards", idKeyPath: \.id, progressLabel: "Cartões de Crédito")
             await processBatch(items: creditCardInvoices, entityName: "credit_card_invoices", idKeyPath: \.id, progressLabel: "Faturas")
             await processBatch(items: categories, entityName: "categories", idKeyPath: \.id, progressLabel: "Categorias")
+            await processBatch(items: transactions, entityName: "financial_transactions", idKeyPath: \.id, progressLabel: "Transações")
             await processBatch(items: investments, entityName: "investment_items", idKeyPath: \.id, progressLabel: "Investimentos")
             await processBatch(items: debts, entityName: "debt_items", idKeyPath: \.id, progressLabel: "Dívidas")
             await processBatch(items: contracts, entityName: "credit_contracts", idKeyPath: \.id, progressLabel: "Contratos")
@@ -1153,7 +1154,6 @@ public final class CloudSyncService: ObservableObject {
             await processBatch(items: incomeSources, entityName: "income_sources", idKeyPath: \.id, progressLabel: "Fontes de Renda")
             await processBatch(items: netWorthSnapshots, entityName: "net_worth_snapshots", idKeyPath: \.id, progressLabel: "Histórico Net Worth")
             await processBatch(items: fireScenarios, entityName: "fire_scenarios", idKeyPath: \.id, progressLabel: "Cenários FIRE")
-            await processBatch(items: transactions, entityName: "financial_transactions", idKeyPath: \.id, progressLabel: "Transações")
 
             for mutation in allMutations {
                 self.enqueueMutation(mutation)

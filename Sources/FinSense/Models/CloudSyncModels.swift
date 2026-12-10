@@ -443,24 +443,18 @@ public struct SyncDeltasContainerDTO: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        let snakeDecoder = BackendAPIClient.makeFlexibleDateDecoder()
+        let snakeDecoder = JSONDecoder()
         snakeDecoder.keyDecodingStrategy = .convertFromSnakeCase
+        snakeDecoder.dateDecodingStrategy = .iso8601
 
         func decodeItems<T: Codable>(_ key: CodingKeys) -> [T]? {
             if let direct = try? container.decodeIfPresent([T].self, forKey: key) {
                 return direct
             }
-            if let anyVals = try? container.decodeIfPresent([AnyCodableValue].self, forKey: key) {
-                let encoder = JSONEncoder()
-                if let data = try? encoder.encode(anyVals),
-                   let items = try? snakeDecoder.decode([T].self, from: data) {
-                    return items
-                }
-                let recovered = anyVals.compactMap { entry -> T? in
-                    guard let entryData = try? encoder.encode(entry) else { return nil }
-                    return try? snakeDecoder.decode(T.self, from: entryData)
-                }
-                return recovered.isEmpty ? nil : recovered
+            if let anyVals = try? container.decodeIfPresent([AnyCodableValue].self, forKey: key),
+               let data = try? JSONEncoder().encode(anyVals),
+               let items = try? snakeDecoder.decode([T].self, from: data) {
+                return items
             }
             return nil
         }

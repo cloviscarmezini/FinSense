@@ -2940,60 +2940,6 @@ public struct CategoryProvision: Identifiable, Codable, Hashable {
         self.createdAt = createdAt
     }
 
-    enum CodingKeys: String, CodingKey {
-        case id, categoryId, year, month, estimatedAmount, repeatForFutureMonths, monthlyOverrides, excludedYearMonthKeys, profileId, createdAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: AnyKey.self)
-        self.id = (try? c.decode(UUID.self, forKey: AnyKey("id"))) ?? UUID()
-        if let cat = try? c.decode(UUID.self, forKey: AnyKey("categoryId")) { self.categoryId = cat }
-        else if let cat = try? c.decode(UUID.self, forKey: AnyKey("category_id")) { self.categoryId = cat }
-        else { self.categoryId = UUID() }
-        self.year = (try? c.decodeIfPresent(Int.self, forKey: AnyKey("year"))) ?? 2026
-        self.month = min(max((try? c.decodeIfPresent(Int.self, forKey: AnyKey("month"))) ?? 1, 1), 12)
-        self.estimatedAmount = max(0, (try? c.decodeIfPresent(Double.self, forKey: AnyKey("estimatedAmount")))
-            ?? (try? c.decodeIfPresent(Double.self, forKey: AnyKey("estimated_amount"))) ?? 0.0)
-        self.repeatForFutureMonths = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeatForFutureMonths")))
-            ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeat_for_future_months"))) ?? true
-
-        if let strMap = (try? c.decodeIfPresent([String: Double].self, forKey: AnyKey("monthlyOverrides")))
-            ?? (try? c.decodeIfPresent([String: Double].self, forKey: AnyKey("monthly_overrides"))) {
-            var converted: [Int: Double] = [:]
-            for (k, v) in strMap {
-                if let intKey = Int(k) { converted[intKey] = v }
-            }
-            self.monthlyOverrides = converted.isEmpty ? nil : converted
-        } else {
-            self.monthlyOverrides = (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthlyOverrides")))
-                ?? (try? c.decodeIfPresent([Int: Double].self, forKey: AnyKey("monthly_overrides")))
-        }
-
-        self.excludedYearMonthKeys = (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excludedYearMonthKeys")))
-            ?? (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excluded_year_month_keys")))
-        self.profileId = (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profileId")))
-            ?? (try? c.decodeIfPresent(UUID.self, forKey: AnyKey("profile_id")))
-        self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
-            ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(categoryId, forKey: .categoryId)
-        try c.encode(year, forKey: .year)
-        try c.encode(month, forKey: .month)
-        try c.encode(estimatedAmount, forKey: .estimatedAmount)
-        try c.encode(repeatForFutureMonths, forKey: .repeatForFutureMonths)
-        if let overrides = monthlyOverrides {
-            let stringKeyed = Dictionary(uniqueKeysWithValues: overrides.map { (String($0.key), $0.value) })
-            try c.encode(stringKeyed, forKey: .monthlyOverrides)
-        }
-        try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
-        try c.encodeIfPresent(profileId, forKey: .profileId)
-        try c.encode(createdAt, forKey: .createdAt)
-    }
-
     public var yearMonthKey: Int {
         year * 100 + month
     }
@@ -3129,17 +3075,8 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
             ?? (try? c.decodeIfPresent(Double.self, forKey: AnyKey("estimated_unit_price"))) ?? 0.0)
         self.repeatForFutureMonths = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeatForFutureMonths")))
             ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("repeat_for_future_months"))) ?? true
-        if let strMap = (try? c.decodeIfPresent([String: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthlyOverrides")))
-            ?? (try? c.decodeIfPresent([String: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthly_overrides"))) {
-            var converted: [Int: CategoryQuotaMonthlyOverride] = [:]
-            for (k, v) in strMap {
-                if let intKey = Int(k) { converted[intKey] = v }
-            }
-            self.monthlyOverrides = converted.isEmpty ? nil : converted
-        } else {
-            self.monthlyOverrides = (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthlyOverrides")))
-                ?? (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthly_overrides")))
-        }
+        self.monthlyOverrides = (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthlyOverrides")))
+            ?? (try? c.decodeIfPresent([Int: CategoryQuotaMonthlyOverride].self, forKey: AnyKey("monthly_overrides")))
         self.excludedYearMonthKeys = (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excludedYearMonthKeys")))
             ?? (try? c.decodeIfPresent(Set<Int>.self, forKey: AnyKey("excluded_year_month_keys")))
 
@@ -3168,10 +3105,7 @@ public struct CategoryQuotaRule: Identifiable, Codable, Hashable {
         try c.encode(plannedQuantity, forKey: .plannedQuantity)
         try c.encode(estimatedUnitPrice, forKey: .estimatedUnitPrice)
         try c.encode(repeatForFutureMonths, forKey: .repeatForFutureMonths)
-        if let overrides = monthlyOverrides {
-            let stringKeyed = Dictionary(uniqueKeysWithValues: overrides.map { (String($0.key), $0.value) })
-            try c.encode(stringKeyed, forKey: .monthlyOverrides)
-        }
+        try c.encodeIfPresent(monthlyOverrides, forKey: .monthlyOverrides)
         try c.encodeIfPresent(excludedYearMonthKeys, forKey: .excludedYearMonthKeys)
         try c.encode(quotaType.rawValue, forKey: .quotaType)
         try c.encodeIfPresent(linkedInvestmentId, forKey: .linkedInvestmentId)
