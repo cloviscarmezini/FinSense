@@ -919,8 +919,14 @@ public final class FinancialDataStore: ObservableObject {
 
         var repairedIds: [UUID] = []
         for idx in transactions.indices {
-            guard let quotaId = transactions[idx].linkedQuotaId else { continue }
             var changed = false
+            if transactions[idx].linkedQuotaId == nil,
+               transactions[idx].transactionOrigin == .quotaAllocation,
+               let fallbackQuotaId = transactions[idx].linkedEntityID {
+                transactions[idx].linkedQuotaId = fallbackQuotaId
+                changed = true
+            }
+            guard let quotaId = transactions[idx].linkedQuotaId else { continue }
 
             if transactions[idx].transactionOrigin == .plannedAmortization {
                 transactions[idx].transactionOrigin = transactions[idx].linkedInvestmentId != nil
@@ -8795,7 +8801,8 @@ public final class FinancialDataStore: ObservableObject {
         in monthReference: Date
     ) -> Bool {
         guard !tx.ignoreInConsolidated, !tx.isCreditCardInvoicePayment, tx.type == .expense else { return false }
-        if tx.linkedQuotaId == seriesId || (ruleId != nil && tx.linkedQuotaId == ruleId) {
+        let effectiveQuotaId = tx.linkedQuotaId ?? (tx.transactionOrigin == .quotaAllocation ? tx.linkedEntityID : nil)
+        if effectiveQuotaId == seriesId || (ruleId != nil && effectiveQuotaId == ruleId) {
             return isInMonth(tx.date, monthReference: monthReference)
         }
         if quotaType == .investment, let linkedInvId = linkedInvestmentId {
