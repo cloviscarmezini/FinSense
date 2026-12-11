@@ -3293,7 +3293,79 @@ public struct DashboardTopKPICardsView: View {
         }()
 
         HStack(alignment: .top, spacing: 14) {
-            // MARK: Left Hero Card (~42% width) — Saldo Previsto na Conta + Sparkline + Vale Intramês
+            // MARK: Left Asymmetric 5-KPI Bento Grid (~58% width)
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    MetricCardView(
+                        title: isAnnual ? "Receitas Previstas (Ano)" : "Receitas Previstas",
+                        value: BRLFormatters.currency(summary.projectedIncome),
+                        subtitle: summary.isPast
+                            ? "\(BRLFormatters.currency(summary.receivedIncome)) recebidos"
+                            : "\(BRLFormatters.currency(summary.receivedIncome)) recebidos • \(BRLFormatters.currency(summary.pendingIncome)) a receber",
+                        icon: "arrow.down.left.circle.fill",
+                        tint: FinSenseTheme.emerald,
+                        footnote: summary.extraordinaryIncome > 0
+                            ? "Habitual: \(BRLFormatters.currency(summary.habitualIncome)) • Extra: \(BRLFormatters.currency(summary.extraordinaryIncome))"
+                            : nil,
+                        footnoteColor: FinSenseTheme.indigo,
+                        cardHeight: 122
+                    )
+
+                    MetricCardView(
+                        title: isAnnual ? "Despesas Lançadas (Ano)" : "Despesas Lançadas",
+                        value: BRLFormatters.currency(summary.recordedExpense),
+                        subtitle: despesasSub.text,
+                        customSubtitle: despesasSub.styled,
+                        icon: "arrow.up.right.circle.fill",
+                        tint: FinSenseTheme.coral,
+                        cardHeight: 122
+                    )
+                }
+
+                HStack(spacing: 12) {
+                    MetricCardView(
+                        title: isAnnual ? "Orçamentos Restantes" : "Orçamentos & Cotas",
+                        value: BRLFormatters.currency(summary.remainingBudgetsAndQuotas),
+                        subtitle: budgetSubtitle,
+                        icon: "tray.full.fill",
+                        tint: summary.hasBudgetOverrun ? FinSenseTheme.coral : FinSenseTheme.cyan,
+                        footnote: summary.isPast ? nil : (summary.hasBudgetOverrun ? "Orçamento excedido" : "Reservado para consumo"),
+                        footnoteColor: summary.hasBudgetOverrun ? FinSenseTheme.coral : .secondary,
+                        action: onEditProvisions,
+                        actionLabel: "Ver",
+                        actionIcon: "pencil",
+                        cardHeight: 122
+                    )
+
+                    MetricCardView(
+                        title: isAnnual ? "Gastos Planejados (Ano)" : "Gastos Planejados",
+                        value: BRLFormatters.currency(summary.totalPlannedExpenses),
+                        subtitle: summary.isPast
+                            ? "Gastos consolidados realizados"
+                            : "\(BRLFormatters.currency(summary.recordedExpense)) lançados + \(BRLFormatters.currency(summary.remainingBudgetsAndQuotas)) orçados",
+                        icon: "chart.bar.doc.horizontal.fill",
+                        tint: FinSenseTheme.cyan,
+                        footnote: summary.isPast ? nil : "Teto máximo planejado",
+                        footnoteColor: .secondary,
+                        cardHeight: 122
+                    )
+
+                    MetricCardView(
+                        title: isAnnual ? "Sobra Planejada (Ano)" : "Sobra Planejada",
+                        value: BRLFormatters.currency(summary.surplusAfterPlanning),
+                        valueColor: summary.surplusAfterPlanning < 0 ? FinSenseTheme.coral : nil,
+                        subtitle: surplusSubtitle,
+                        icon: summary.surplusAfterPlanning >= 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                        tint: surplusTint,
+                        footnote: summary.surplusAfterPlanning >= 0 ? "Sustentável" : "Déficit planejado",
+                        footnoteColor: surplusTint,
+                        cardHeight: 122
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            // MARK: Right Hero Card (~42% width) — Saldo Previsto na Conta + Sparkline + Vale Intramês
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(summary.projectedAccountBalanceTitle)
@@ -3416,78 +3488,6 @@ public struct DashboardTopKPICardsView: View {
             }
             .frame(minWidth: 330, idealWidth: 400, maxWidth: 460, minHeight: 256, alignment: .topLeading)
             .bentoCard(padding: 18, cornerRadius: FinSenseTheme.cardCornerRadius, accent: projectedBalanceTint, isHighlighted: true)
-
-            // MARK: Right Asymmetric 5-KPI Bento Grid (~58% width)
-            VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    MetricCardView(
-                        title: isAnnual ? "Receitas Previstas (Ano)" : "Receitas Previstas",
-                        value: BRLFormatters.currency(summary.projectedIncome),
-                        subtitle: summary.isPast
-                            ? "\(BRLFormatters.currency(summary.receivedIncome)) recebidos"
-                            : "\(BRLFormatters.currency(summary.receivedIncome)) recebidos • \(BRLFormatters.currency(summary.pendingIncome)) a receber",
-                        icon: "arrow.down.left.circle.fill",
-                        tint: FinSenseTheme.emerald,
-                        footnote: summary.extraordinaryIncome > 0
-                            ? "Habitual: \(BRLFormatters.currency(summary.habitualIncome)) • Extra: \(BRLFormatters.currency(summary.extraordinaryIncome))"
-                            : nil,
-                        footnoteColor: FinSenseTheme.indigo,
-                        cardHeight: 122
-                    )
-
-                    MetricCardView(
-                        title: isAnnual ? "Despesas Lançadas (Ano)" : "Despesas Lançadas",
-                        value: BRLFormatters.currency(summary.recordedExpense),
-                        subtitle: despesasSub.text,
-                        customSubtitle: despesasSub.styled,
-                        icon: "arrow.up.right.circle.fill",
-                        tint: FinSenseTheme.coral,
-                        cardHeight: 122
-                    )
-                }
-
-                HStack(spacing: 12) {
-                    MetricCardView(
-                        title: isAnnual ? "Orçamentos Restantes" : "Orçamentos & Cotas",
-                        value: BRLFormatters.currency(summary.remainingBudgetsAndQuotas),
-                        subtitle: budgetSubtitle,
-                        icon: "tray.full.fill",
-                        tint: summary.hasBudgetOverrun ? FinSenseTheme.coral : FinSenseTheme.cyan,
-                        footnote: summary.isPast ? nil : (summary.hasBudgetOverrun ? "Orçamento excedido" : "Reservado para consumo"),
-                        footnoteColor: summary.hasBudgetOverrun ? FinSenseTheme.coral : .secondary,
-                        action: onEditProvisions,
-                        actionLabel: "Ver",
-                        actionIcon: "pencil",
-                        cardHeight: 122
-                    )
-
-                    MetricCardView(
-                        title: isAnnual ? "Gastos Planejados (Ano)" : "Gastos Planejados",
-                        value: BRLFormatters.currency(summary.totalPlannedExpenses),
-                        subtitle: summary.isPast
-                            ? "Gastos consolidados realizados"
-                            : "\(BRLFormatters.currency(summary.recordedExpense)) lançados + \(BRLFormatters.currency(summary.remainingBudgetsAndQuotas)) orçados",
-                        icon: "chart.bar.doc.horizontal.fill",
-                        tint: FinSenseTheme.cyan,
-                        footnote: summary.isPast ? nil : "Teto máximo planejado",
-                        footnoteColor: .secondary,
-                        cardHeight: 122
-                    )
-
-                    MetricCardView(
-                        title: isAnnual ? "Sobra Planejada (Ano)" : "Sobra Planejada",
-                        value: BRLFormatters.currency(summary.surplusAfterPlanning),
-                        valueColor: summary.surplusAfterPlanning < 0 ? FinSenseTheme.coral : nil,
-                        subtitle: surplusSubtitle,
-                        icon: summary.surplusAfterPlanning >= 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                        tint: surplusTint,
-                        footnote: summary.surplusAfterPlanning >= 0 ? "Sustentável" : "Déficit planejado",
-                        footnoteColor: surplusTint,
-                        cardHeight: 122
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity)
         }
     }
 }
