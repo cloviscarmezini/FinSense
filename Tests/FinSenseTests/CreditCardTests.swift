@@ -380,4 +380,79 @@ final class CreditCardTests: XCTestCase {
         destStore.resetSelectedData([.accounts])
         XCTAssertTrue(destStore.accounts.isEmpty)
     }
+
+    func testDeleteFromSelectedInvoiceOnwardsAndAdvanceInstallments() {
+        let (store, _) = makeIsolatedStore()
+        let bank = addBankAccount(in: store, name: "Conta Principal", initialBalance: 5_000)
+        let card = store.addCreditCard(
+            name: "Cartão Teste",
+            totalLimit: 10_000,
+            closingDay: 25,
+            dueDay: 5,
+            defaultPaymentAccountId: bank.id
+        )
+        let expCat = store.categories.first(where: { $0.type == .expense })!
+
+        // Compra em 6x de R$ 600,00 (R$ 100,00/mês) em 10/12/2026 -> Fatura Jan/2027 (202701) a Jun/2027 (202706)
+        let created = store.createExtendedTransaction(
+            name: "Compra Teste",
+            amount: 600,
+            date: makeDate(2026, 12, 10),
+            type: .expense,
+            isPaid: true,
+            categoryId: expCat.id,
+            accountId: bank.id,
+            recurrenceMode: .installment,
+            installmentsOrMonthsCount: 6,
+            creditCardId: card.id
+        )
+        XCTAssertEqual(created.count, 6)
+        XCTAssertEqual(store.buildUnifiedFinancialKPISummary(referenceDate: makeDate(2027, 2, 15), isAnnual: false).projectedAccountBalance, 4_800, accuracy: 0.01)
+        XCTAssertEqual(store.buildUnifiedFinancialKPISummary(referenceDate: makeDate(2027, 6, 15), isAnnual: false).projectedAccountBalance, 4_400, accuracy: 0.01)
+
+        // Excluir da 2ª parcela (Fev/2027 = 202702) em diante
+        let second = created[1]
+        store.deleteCreditCardInstallmentsFromInvoice(second, fromYearMonthKey: 202702)
+
+        // Apenas a 1ª parcela (202701) deve permanecer
+        let remaining = store.transactions.filter { !$0.isCreditCardInvoicePayment }
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.creditCardInvoiceYearMonthKey, 202701)
+
+        // Pagamentos de fatura de 202702..202706 devem ter sido removidos
+        let invoicePayments = store.transactions.filter { $0.isCreditCardInvoicePayment }
+        XCTAssertEqual(invoicePayments.count, 1)
+        XCTAssertEqual(invoicePayments.first?.creditCardInvoiceYearMonthKey, 202701)
+
+        // Saldo previsto nos próximos meses deve refletir apenas a 1ª parcela (R$ 5.000 - R$ 100 = R$ 4.900)
+        XCTAssertEqual(store.buildUnifiedFinancialKPISummary(referenceDate: makeDate(2027, 2, 15), isAnnual: false).projectedAccountBalance, 4_900, accuracy: 0.01)
+        XCTAssertEqual(store.buildUnifiedFinancialKPISummary(referenceDate: makeDate(2027, 6, 15), isAnnual: false).projectedAccountBalance, 4_900, accuracy: 0.01)
+
+        // Segunda compra em 5x de R$ 500,00 (202701..202705): testar adiantamento de 2 parcelas para 202701
+        let secondPurchase = store.createExtendedTransaction(
+            name: "Compra Adiantável",
+            amount: 500,
+            date: makeDate(2026, 12, 12),
+            type: .expense,
+            isPaid: true,
+            categoryId: expCat.id,
+            accountId: bank.id,
+            recurrenceMode: .installment,
+            installmentsOrMonthsCount: 5,
+            creditCardId: card.id
+        )
+        XCTAssertEqual(secondPurchase.count, 5)
+        store.advanceCreditCardInstallments(for: secondPurchase[0], toInvoiceKey: 202701, count: 2)
+
+        let janInv = store.invoiceSummary(for: card.id, year: 2027, month: 1)
+        let febInv = store.invoiceSummary(for: card.id, year: 2027, month: 2)
+        let marInv = store.invoiceSummary(for: card.id, year: 2027, month: 3)
+        let aprInv = store.invoiceSummary(for: card.id, year: 2027, month: 4)
+        // Jan/27: R$ 100 (1ª compra) + 3 parcelas de R$ 100 (1/5, 2/5, 3/5) = R$ 400
+        XCTAssertEqual(janInv?.totalAmount ?? 0, 400, accuracy: 0.01)
+        // Fev/27 e Mar/27: parcelas 4/5 e 5/5 adiantadas consecutivamente = R$ 100 cada; Abr/27 zerada
+        XCTAssertEqual(febInv?.totalAmount ?? 0, 100, accuracy: 0.01)
+        XCTAssertEqual(marInv?.totalAmount ?? 0, 100, accuracy: 0.01)
+        XCTAssertEqual(aprInv?.totalAmount ?? 0, 0, accuracy: 0.01)
+    }
 }

@@ -3608,9 +3608,12 @@ public final class FinancialDataStore: ObservableObject {
             cloudSyncService?.recordLocalMutation(entityName: "credit_card_invoices", entityId: creditCardInvoices[invIdx].id, operation: .upsert, entity: creditCardInvoices[invIdx])
         } else {
             // Fatura zerada e não paga: remove transação projetada e o registro de fatura vazio.
+            let linkedPaymentTxId = existingInvIdx.flatMap { creditCardInvoices[$0].paymentTransactionId }
             var removedTxIds: [UUID] = []
             transactions.removeAll { tx in
-                let matches = (tx.isCreditCardInvoicePayment && tx.creditCardId == cardId && tx.creditCardInvoiceYearMonthKey == yearMonthKey && !tx.isPaid)
+                let matchesById = (linkedPaymentTxId != nil && tx.id == linkedPaymentTxId && !tx.isPaid)
+                let matchesByCycle = (tx.isCreditCardInvoicePayment && tx.creditCardId == cardId && tx.creditCardInvoiceYearMonthKey == yearMonthKey && !tx.isPaid)
+                let matches = matchesById || matchesByCycle
                 if matches { removedTxIds.append(tx.id) }
                 return matches
             }
