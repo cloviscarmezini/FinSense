@@ -20,6 +20,7 @@ public struct CreditCardsView: View {
 
     @State private var showNewPurchaseSheet: Bool = false
     @State private var editingTransaction: FinancialTransaction? = nil
+    @State private var advancingTransaction: FinancialTransaction? = nil
     @State private var transactionPendingDelete: FinancialTransaction? = nil
     @State private var payingSummary: CreditCardInvoiceSummary? = nil
 
@@ -97,6 +98,13 @@ public struct CreditCardsView: View {
                 existingTransaction: tx
             )
         }
+        .sheet(item: $advancingTransaction) { tx in
+            AdvanceCreditCardInstallmentsSheet(
+                store: store,
+                transaction: tx,
+                targetMonthKey: selectedMonthKey
+            )
+        }
         .confirmationDialog(
             "Excluir Cartão de Crédito?",
             isPresented: Binding(
@@ -129,6 +137,10 @@ public struct CreditCardsView: View {
                 transactionPendingDelete = nil
             }
             if tx.seriesGroupId != nil {
+                Button("Excluir Desta Fatura em Diante", role: .destructive) {
+                    store.deleteCreditCardInstallmentsFromInvoice(tx, fromYearMonthKey: selectedMonthKey)
+                    transactionPendingDelete = nil
+                }
                 Button("Excluir Todas as Parcelas da Série", role: .destructive) {
                     store.deleteTransaction(tx.id, scope: .allInSeries)
                     transactionPendingDelete = nil
@@ -619,6 +631,18 @@ public struct CreditCardsView: View {
             Text(BRLFormatters.currency(tx.amount))
                 .font(.subheadline.bold().monospacedDigit())
 
+            if !store.futureCreditCardInstallments(for: tx, afterInvoiceKey: selectedMonthKey).isEmpty {
+                Button {
+                    advancingTransaction = tx
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(FinSenseTheme.indigo)
+                .help("Adiantar parcelas futuras para esta fatura")
+            }
+
             Button {
                 editingTransaction = tx
             } label: {
@@ -643,6 +667,136 @@ public struct CreditCardsView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color(nsColor: .textBackgroundColor).opacity(0.65))
         )
+    }
+}
+
+// MARK: - Advance Credit Card Installments Sheet
+
+private struct AdvanceCreditCardInstallmentsSheet: View {
+    @ObservedObject var store: FinancialDataStore
+    @Environment(\.dismiss) private var dismiss
+
+    let transaction: FinancialTransaction
+    let targetMonthKey: Int
+
+    @State private var advanceCount: Int = 1
+
+    private var futureInstallments: [FinancialTransaction] {
+        store.futureCreditCardInstallments(for: transaction, afterInvoiceKey: targetMonthKey)
+    }
+
+    private var maxAdvanceCount: Int {
+        max(1, futureInstallments.count)
+    }
+
+    private var clampedCount: Int {
+        min(max(1, advanceCount), maxAdvanceCount)
+    }
+
+    private var selectedToAdvance: [FinancialTransaction] {
+        Array(futureInstallments.prefix(clampedCount))
+    }
+
+    private var remainingAfterAdvance: [FinancialTransaction] {
+        Array(futureInstallments.dropFirst(clampedCount))
+    }
+
+    private var targetInvoiceLabel: String {
+        let comps = CreditCardEngine.yearMonthComponents(fromKey: targetMonthKey)
+        return CreditCardEngine.fullInvoiceLabel(year: comps.year, month: comps.month, calendar: store.calendar)
+    }
+
+    private var nextInvoiceLabel: String {
+        let comps = CreditCardEngine.yearMonthComponents(fromKey: targetMonthKey)
+        let next = CreditCardEngine.addMonths(1, toYear: comps.year, month: comps.month)
+        return CreditCardEngine.shortInvoiceLabel(year: next.year, month: next.month, calendar: store.calendar)
+    }
+
+    private var advancedTotal: Double {
+        CreditCardEngine.exactSum(selectedToAdvance.map(\.amount))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Adiantar Parcelas")
+                        .font(.title3.bold())
+                    Text(transaction.name)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Fechar") { dismiss() }
+                    .buttonStyle(.bordered)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Quantidade de parcelas a adiantar")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Stepper("\(clampedCount) de \(futureInstallments.count)", value: $advanceCount, in: 1...maxAdvanceCount)
+                        .labelsHidden()
+                    Text("\(clampedCount)x")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(FinSenseTheme.indigo)
+                        .frame(minWidth: 34, alignment: .trailing)
+                }
+
+                if futureInstallments.count > 1 {
+                    HStack(spacing: 8) {
+                        ForEach([1, min(2, futureInstallments.count), futureInstallments.count], id: \.self) { preset in
+                            Button(preset == futureInstallments.count ? "Todas (\(preset)x)" : "\(preset)x") {
+                                advanceCount = preset
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(clampedCount == preset ? FinSenseTheme.indigo : .secondary)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 12).fill(FinSenseTheme.indigo.opacity(0.08)))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label(
+                    "\(selectedToAdvance.count) parcela(s) serão movidas para a fatura \(targetInvoiceLabel) (\(BRLFormatters.currency(advancedTotal))).",
+                    systemImage: "arrow.uturn.left.circle.fill"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(FinSenseTheme.emerald)
+
+                if !remainingAfterAdvance.isEmpty {
+                    Label(
+                        "As \(remainingAfterAdvance.count) parcela(s) restante(s) serão adiantadas consecutivamente a partir de \(nextInvoiceLabel).",
+                        systemImage: "arrow.forward.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancelar") { dismiss() }
+                    .buttonStyle(.bordered)
+                Button("Confirmar Adiantamento") {
+                    store.advanceCreditCardInstallments(
+                        for: transaction,
+                        toInvoiceKey: targetMonthKey,
+                        count: clampedCount
+                    )
+                    dismiss()
+                }
+                .buttonStyle(BentoPrimaryButtonStyle(color: FinSenseTheme.indigo, verticalPadding: 8, horizontalPadding: 14))
+                .disabled(futureInstallments.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }
 

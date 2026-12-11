@@ -76,6 +76,9 @@ FinSense (macOS App)
   - Compras efetuadas a partir do melhor dia de compra caem automaticamente na fatura do mês subsequente.
   - O usuário pode selecionar manualmente outra fatura de cobrança ao cadastrar ou editar uma despesa no cartão (`creditCardInvoiceYearMonthKey`), vindo selecionada por padrão a próxima fatura não paga.
   - Compras parceladas (1x até 24x) são divididas com **precisão exata de centavos** entre as faturas mensais subsequentes; eventuais resíduos de arredondamento são absorvidos na 1ª parcela.
+  - **Gestão de Parcelas na Fatura (`CreditCardsView`):**
+    - É possível excluir uma compra parcelada **da fatura selecionada em diante** (`deleteCreditCardInstallmentsFromInvoice`), além de excluir somente a parcela atual ou toda a série.
+    - É possível **adiantar parcelas futuras** (`advanceCreditCardInstallments`) selecionando a quantidade desejada; as parcelas selecionadas são movidas para a fatura atual e quaisquer parcelas futuras restantes são adiantadas consecutivamente a partir da fatura seguinte.
 
 ### 2.2. Visibilidade de Descasamento de Fluxo de Caixa (Vale Intramês)
 - **Ponto de Partida Acumulado:**
