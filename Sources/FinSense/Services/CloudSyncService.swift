@@ -1,6 +1,7 @@
 // Sources/FinSense/Services/CloudSyncService.swift
 import Foundation
 import Combine
+import CryptoKit
 import Network
 import SwiftUI
 #if canImport(AppKit)
@@ -75,12 +76,16 @@ public final class CloudSyncService: ObservableObject {
     private weak var store: FinancialDataStore?
     private let assetRegistryFileURL: URL
     private var assetRegistry: [String: String] = [:]
+    private let fingerprintsFileURL: URL
+    private var lastSyncedFingerprints: [String: String] = [:]
 
     public init(store: FinancialDataStore) {
         self.store = store
         self.outboxFileURL = store.storageDirectory.appendingPathComponent("sync_outbox_queue.json")
         self.assetRegistryFileURL = store.storageDirectory.appendingPathComponent("sync_asset_registry.json")
+        self.fingerprintsFileURL = store.storageDirectory.appendingPathComponent("sync_fingerprints.json")
         loadAssetRegistry()
+        loadFingerprints()
         loadOutboxQueue()
         startNetworkMonitoring()
         startAuthMonitoring()
@@ -107,8 +112,73 @@ public final class CloudSyncService: ObservableObject {
         lastStatusETag = nil
         outboxQueue.removeAll()
         saveOutboxQueue()
+        lastSyncedFingerprints.removeAll()
+        saveFingerprints()
         pendingMutationsCount = 0
         evaluateInitialStatus()
+    }
+
+    private func fingerprintKey(_ entityName: String, _ entityId: UUID) -> String {
+        "\(entityName):\(entityId.uuidString.lowercased())"
+    }
+
+    private func canonicalPayloadFingerprint(_ payloadJSON: String) -> String? {
+        guard let data = payloadJSON.data(using: .utf8),
+              var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        obj.removeValue(forKey: "updated_at")
+        obj.removeValue(forKey: "updatedAt")
+        obj.removeValue(forKey: "created_at")
+        obj.removeValue(forKey: "createdAt")
+        let keysToStripNull = obj.keys.filter { obj[$0] is NSNull }
+        for k in keysToStripNull { obj.removeValue(forKey: k) }
+
+        guard let canonicalData = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
+            return nil
+        }
+        let digest = SHA256.hash(data: canonicalData)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func loadFingerprints() {
+        guard let data = try? Data(contentsOf: fingerprintsFileURL),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        lastSyncedFingerprints = dict
+    }
+
+    private func saveFingerprints() {
+        guard let data = try? JSONEncoder().encode(lastSyncedFingerprints) else { return }
+        try? data.write(to: fingerprintsFileURL, options: .atomic)
+    }
+
+    private func entityDependencyPriority(_ entityName: String, operation: SyncOperation) -> Int {
+        if operation == .delete {
+            switch entityName {
+            case "financial_transactions", "amortization_plans", "reconciliation_rules", "asset_items": return 1
+            case "credit_card_invoices", "category_provisions", "category_quota_rules", "sinking_funds": return 2
+            case "credit_cards", "credit_contracts", "investment_items", "debt_items": return 3
+            default: return 4
+            }
+        }
+        switch entityName {
+        case "financial_profiles": return 0
+        case "bank_accounts", "categories": return 1
+        case "credit_cards": return 2
+        case "credit_contracts", "investment_items", "debt_items": return 3
+        case "credit_card_invoices", "amortization_plans", "category_provisions", "category_quota_rules", "sinking_funds": return 4
+        case "financial_transactions": return 6
+        default: return 5
+        }
+    }
+
+    private func sortOutboxByDependency() {
+        outboxQueue.sort { a, b in
+            let pa = entityDependencyPriority(a.entityName, operation: a.operation)
+            let pb = entityDependencyPriority(b.entityName, operation: b.operation)
+            if pa != pb { return pa < pb }
+            return a.updatedAt < b.updatedAt
+        }
     }
 
     public func resetCloudData(targets: [String]? = nil) async throws {
@@ -314,6 +384,20 @@ public final class CloudSyncService: ObservableObject {
     ) {
         guard isEnabled else { return }
 
+        let key = fingerprintKey(entityName, entityId)
+
+        if operation == .delete {
+            if lastSyncedFingerprints[key] == nil,
+               outboxQueue.contains(where: { $0.entityName == entityName && $0.entityId == entityId }) {
+                // Entidade criada localmente e nunca enviada ao servidor: cancela criação sem sincronizar delete
+                outboxQueue.removeAll { $0.entityName == entityName && $0.entityId == entityId }
+                saveOutboxQueue()
+                pendingMutationsCount = outboxQueue.count
+                evaluateInitialStatus()
+                return
+            }
+        }
+
         let payloadJSON: String? = {
             guard let entity, operation != .delete else { return nil }
             let encoder = JSONEncoder()
@@ -323,6 +407,19 @@ public final class CloudSyncService: ObservableObject {
                   let str = String(data: data, encoding: .utf8) else { return nil }
             return str
         }()
+
+        if operation != .delete,
+           let payloadJSON,
+           let newFP = canonicalPayloadFingerprint(payloadJSON),
+           let syncedFP = lastSyncedFingerprints[key],
+           newFP == syncedFP {
+            // Estado voltou a ser idêntico ao já sincronizado na nuvem: cancela alteração pendente
+            outboxQueue.removeAll { $0.entityName == entityName && $0.entityId == entityId }
+            saveOutboxQueue()
+            pendingMutationsCount = outboxQueue.count
+            evaluateInitialStatus()
+            return
+        }
 
         let mutation = LocalSyncMutation(
             entityName: entityName,
@@ -407,6 +504,7 @@ public final class CloudSyncService: ObservableObject {
                 effectiveSinceRevision = Int64(lastServerRevision)
             }
 
+            sortOutboxByDependency()
             let batchToSend = Array(outboxQueue.prefix(currentBatchSize))
             let currentBatchCount = batchToSend.count
 
@@ -458,6 +556,16 @@ public final class CloudSyncService: ObservableObject {
                 )
 
                 let ackSet = Set(response.allAcknowledgedIds)
+                for mut in batchToSend where ackSet.contains(mut.id) {
+                    let key = fingerprintKey(mut.entityName, mut.entityId)
+                    if mut.operation == .delete {
+                        lastSyncedFingerprints.removeValue(forKey: key)
+                    } else if let json = mut.payloadJSON, let fp = canonicalPayloadFingerprint(json) {
+                        lastSyncedFingerprints[key] = fp
+                    }
+                }
+                saveFingerprints()
+
                 let previousOutboxCount = outboxQueue.count
                 outboxQueue.removeAll { ackSet.contains($0.id) }
                 saveOutboxQueue()
@@ -493,10 +601,10 @@ public final class CloudSyncService: ObservableObject {
                 lastServerRevision = Int(response.latestRevision)
                 consecutiveShrinkRetries = 0
 
-                if outboxQueue.isEmpty {
+                if outboxQueue.isEmpty && !(response.hasMore ?? false) {
                     break
-                } else if outboxQueue.count < previousOutboxCount {
-                    // Houve redução na fila: continua o loop para o próximo lote dentro do mesmo carregamento
+                } else if outboxQueue.count < previousOutboxCount || (response.hasMore ?? false) {
+                    // Houve redução na fila ou há mais páginas no servidor: continua o loop
                     continue
                 } else {
                     // Nenhuma mutação foi reconhecida (sem redução): encerra para evitar loop

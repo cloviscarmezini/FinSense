@@ -233,6 +233,7 @@ public struct SyncMutationDTO: Codable {
 // MARK: - 4. Resposta do Servidor (Push/Pull Response)
 public struct SyncPushPullResponse: Codable {
     public let latestRevision: Int64
+    public let hasMore: Bool?
     public let appliedMutationIds: [UUID]
     public let serverChanges: [SyncMutationDTO]?
     public let deltas: SyncDeltasContainerDTO?
@@ -252,12 +253,14 @@ public struct SyncPushPullResponse: Codable {
 
     public init(
         latestRevision: Int64,
+        hasMore: Bool? = nil,
         appliedMutationIds: [UUID],
         serverChanges: [SyncMutationDTO]? = nil,
         deltas: SyncDeltasContainerDTO? = nil,
         tombstones: [SyncTombstoneDTO]? = nil
     ) {
         self.latestRevision = latestRevision
+        self.hasMore = hasMore
         self.appliedMutationIds = appliedMutationIds
         self.serverChanges = serverChanges
         self.deltas = deltas
@@ -283,6 +286,7 @@ public struct SyncPushPullResponse: Codable {
             self.appliedMutationIds = []
         }
 
+        self.hasMore = try? container.decodeIfPresent(Bool.self, forKey: .hasMore)
         self.serverChanges = try? container.decodeIfPresent([SyncMutationDTO].self, forKey: .serverChanges)
         self.deltas = try? container.decodeIfPresent(SyncDeltasContainerDTO.self, forKey: .deltas)
         self.tombstones = try? container.decodeIfPresent([SyncTombstoneDTO].self, forKey: .tombstones)
@@ -292,6 +296,7 @@ public struct SyncPushPullResponse: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(latestRevision, forKey: .latestRevision)
         try container.encode(latestRevision, forKey: .serverCurrentRevision)
+        try container.encodeIfPresent(hasMore, forKey: .hasMore)
         try container.encode(appliedMutationIds, forKey: .appliedMutationIds)
         try container.encode(appliedMutationIds, forKey: .acknowledgedMutationIds)
         try container.encodeIfPresent(serverChanges, forKey: .serverChanges)
@@ -302,6 +307,7 @@ public struct SyncPushPullResponse: Codable {
     enum CodingKeys: String, CodingKey {
         case latestRevision = "latest_revision"
         case serverCurrentRevision = "server_current_revision"
+        case hasMore = "has_more"
         case appliedMutationIds = "applied_mutation_ids"
         case acknowledgedMutationIds = "acknowledged_mutation_ids"
         case serverChanges = "server_changes"

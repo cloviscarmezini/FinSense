@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Combine
+import CryptoKit
 
 // MARK: - Persistent Snapshot
 
@@ -4252,8 +4253,12 @@ public final class FinancialDataStore: ObservableObject {
                 let nextDate = freq.nextDate(from: currentLastDate, occurrenceIndex: 1, calendar: calendar)
                 if nextDate <= currentLastDate { break }
                 currentIndex += 1
-                let newId = UUID()
-                let mirrorNewId: UUID? = mirrorTemplate != nil ? UUID() : nil
+                let newId = Self.deterministicRecurringUUID(seriesGroupId: groupId, occurrenceIndex: currentIndex, suffix: "main")
+                let mirrorNewId: UUID? = mirrorTemplate != nil ? Self.deterministicRecurringUUID(seriesGroupId: groupId, occurrenceIndex: currentIndex, suffix: "mirror") : nil
+                if transactions.contains(where: { $0.id == newId }) {
+                    currentLastDate = nextDate
+                    continue
+                }
                 let newTx = FinancialTransaction(
                     id: newId,
                     name: lastTx.name,
@@ -4324,6 +4329,20 @@ public final class FinancialDataStore: ObservableObject {
         maxMaterializedRecurringDate = targetDate
     }
 
+    private static func deterministicRecurringUUID(seriesGroupId: UUID, occurrenceIndex: Int, suffix: String) -> UUID {
+        let seed = "finsense-recurring:\(seriesGroupId.uuidString.lowercased()):\(occurrenceIndex):\(suffix)"
+        let digest = Array(SHA256.hash(data: Data(seed.utf8)))
+        var bytes = (
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]
+        )
+        bytes.6 = (bytes.6 & 0x0F) | 0x50
+        bytes.8 = (bytes.8 & 0x3F) | 0x80
+        return UUID(uuid: bytes)
+    }
+
     /// Cancela uma assinatura/conta recorrente a partir da transação informada (remove cobranças futuras em aberto e encerra a recorrência)
     public func cancelRecurringSeries(from transaction: FinancialTransaction, includeCurrent: Bool = false) {
         guard let groupId = transaction.seriesGroupId else {
@@ -4333,11 +4352,16 @@ public final class FinancialDataStore: ObservableObject {
             return
         }
         let cutoffDate = calendar.startOfDay(for: transaction.date)
-        transactions.removeAll { tx in
+        let shouldRemove: (FinancialTransaction) -> Bool = { tx in
             guard tx.seriesGroupId == groupId else { return false }
             if includeCurrent && tx.id == transaction.id { return true }
-            let txDay = calendar.startOfDay(for: tx.date)
+            let txDay = self.calendar.startOfDay(for: tx.date)
             return txDay > cutoffDate && !tx.isPaid
+        }
+        let removedIds = transactions.filter(shouldRemove).map(\.id)
+        transactions.removeAll(where: shouldRemove)
+        for removedId in removedIds {
+            cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: removedId, operation: .delete)
         }
         for idx in transactions.indices where transactions[idx].seriesGroupId == groupId {
             transactions[idx].isCanceledRecurringSeries = true
