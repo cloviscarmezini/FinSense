@@ -92,6 +92,7 @@ public struct LocalSyncMutation: Identifiable, Codable, Hashable {
     public var operation: SyncOperation
     public var updatedAt: Date
     public var payloadJSON: String?
+    public var isLocalOnlyCreation: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -99,7 +100,8 @@ public struct LocalSyncMutation: Identifiable, Codable, Hashable {
         entityId: UUID,
         operation: SyncOperation,
         updatedAt: Date = Date(),
-        payloadJSON: String? = nil
+        payloadJSON: String? = nil,
+        isLocalOnlyCreation: Bool? = nil
     ) {
         self.id = id
         self.entityName = entityName
@@ -107,6 +109,7 @@ public struct LocalSyncMutation: Identifiable, Codable, Hashable {
         self.operation = operation
         self.updatedAt = updatedAt
         self.payloadJSON = payloadJSON
+        self.isLocalOnlyCreation = isLocalOnlyCreation
     }
 }
 

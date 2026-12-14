@@ -387,9 +387,9 @@ public final class CloudSyncService: ObservableObject {
         let key = fingerprintKey(entityName, entityId)
 
         if operation == .delete {
-            if lastSyncedFingerprints[key] == nil,
-               outboxQueue.contains(where: { $0.entityName == entityName && $0.entityId == entityId }) {
-                // Entidade criada localmente e nunca enviada ao servidor: cancela criação sem sincronizar delete
+            if let existing = outboxQueue.first(where: { $0.entityName == entityName && $0.entityId == entityId }),
+               existing.isLocalOnlyCreation == true {
+                // Entidade criada localmente nesta fila e nunca enviada ao servidor: cancela criação sem sincronizar delete
                 outboxQueue.removeAll { $0.entityName == entityName && $0.entityId == entityId }
                 saveOutboxQueue()
                 pendingMutationsCount = outboxQueue.count
@@ -421,12 +421,16 @@ public final class CloudSyncService: ObservableObject {
             return
         }
 
+        let existingLocalOnly = outboxQueue.first(where: { $0.entityName == entityName && $0.entityId == entityId })?.isLocalOnlyCreation ?? false
+        let isLocalOnly = operation != .delete && (operation == .insert || existingLocalOnly)
+
         let mutation = LocalSyncMutation(
             entityName: entityName,
             entityId: entityId,
             operation: operation,
             updatedAt: Date(),
-            payloadJSON: payloadJSON
+            payloadJSON: payloadJSON,
+            isLocalOnlyCreation: isLocalOnly ? true : nil
         )
 
         enqueueMutation(mutation)
@@ -1127,9 +1131,33 @@ public final class CloudSyncService: ObservableObject {
         }
 
         _ = store.migrateLegacyDataToMainProfileIfNeeded()
+        reconcileCanceledRecurringSeries(in: store)
         _ = store.reconcileQuotaRedemptionTransactionsIfNeeded(recordSyncMutations: true)
         store.invalidateDerivedCaches()
         store.save()
+    }
+
+    private func reconcileCanceledRecurringSeries(in store: FinancialDataStore) {
+        let canceledByGroup = Dictionary(grouping: store.transactions.filter { $0.seriesGroupId != nil && $0.isCanceledRecurringSeries == true }) { $0.seriesGroupId! }
+        guard !canceledByGroup.isEmpty else { return }
+
+        var maxCanceledDateByGroup: [UUID: Date] = [:]
+        for (groupId, items) in canceledByGroup {
+            if let maxD = items.map(\.date).max() {
+                maxCanceledDateByGroup[groupId] = maxD
+            }
+        }
+
+        store.transactions.removeAll { tx in
+            guard let groupId = tx.seriesGroupId,
+                  let maxDate = maxCanceledDateByGroup[groupId] else { return false }
+            return !tx.isPaid && tx.isCanceledRecurringSeries != true && tx.date > maxDate
+        }
+        for idx in store.transactions.indices {
+            if let groupId = store.transactions[idx].seriesGroupId, maxCanceledDateByGroup[groupId] != nil {
+                store.transactions[idx].isCanceledRecurringSeries = true
+            }
+        }
     }
 
     private func mergeSyncedProfile(_ item: FinancialProfile, into store: FinancialDataStore) {

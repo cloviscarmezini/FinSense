@@ -4957,6 +4957,7 @@ public final class FinancialDataStore: ObservableObject {
             if targetTx.recurrenceMode == .recurring {
                 for idx in transactions.indices where transactions[idx].seriesGroupId == groupId || mirrorGroupIds.contains(transactions[idx].seriesGroupId ?? UUID()) {
                     transactions[idx].isCanceledRecurringSeries = true
+                    cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: transactions[idx].id, operation: .upsert, entity: transactions[idx])
                 }
             }
         }
