@@ -234,6 +234,10 @@ FinSense (macOS App)
   - `reconcileQuotaRedemptionTransactionsIfNeeded(recordSyncMutations:)` executa no `loadOrInitialize` e ao aplicar deltas/changes do `CloudSyncService`, reparando transações legadas com `transactionOrigin == .plannedAmortization`, `linkedQuotaYearMonthKey` desalinhado da data ou `profileId` divergente da conta pagadora.
   - `QuotaRedemptionSheet` e `quotaItemCard` (`DashboardView.swift`) exibem a lista de baixas registradas no mês (`Ver baixas (N)`) com atalho para o Extrato e exclusão direta com estorno, e `TransactionRowCardView` (`TransactionsView.swift`) exibe o selo `"Cota (N un.)"`.
 
+### 2.17. Nomenclatura e Escopos Padronizados de Edição e Remoção em Séries
+- `SeriesEditScope` (`"Editar todas"`, `"Editar somente esta"`, `"Editar desta em diante"`) e `SeriesDeleteScope` (`"Remover todas"`, `"Remover somente esta"`, `"Remover desta em diante"`) seguem nomenclatura idêntica em Desktop, iOS e Android (`TransactionsView`, `CreditCardsView`).
+- `deleteTransaction(_:scope: .thisAndPending)` remove estritamente **da transação selecionada em diante** (`installmentIndex >= ref` ou `date >= refDate`), independentemente de ocorrências futuras já estarem pagas, e sem jamais remover pendentes de meses anteriores. Em séries recorrentes (`.recurring`), marca as ocorrências restantes com `isCanceledRecurringSeries = true`.
+
 ---
 
 ## 3. Guia de Arquivos e Estrutura de Código

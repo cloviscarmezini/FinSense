@@ -4937,7 +4937,6 @@ public final class FinancialDataStore: ObservableObject {
             let primarySelected = transactions.filter { tx in
                 guard tx.seriesGroupId == groupId else { return false }
                 if tx.id == targetTx.id { return true }
-                guard !tx.isPaid else { return false }
 
                 if let refInst = referenceInstallmentIdx, let otherInst = tx.installmentIndex {
                     return otherInst >= refInst

@@ -434,17 +434,17 @@ public enum RecurrenceFrequency: String, Codable, CaseIterable, Identifiable, Ha
 }
 
 public enum SeriesEditScope: String, CaseIterable, Identifiable, Hashable {
+    case allInSeries
     case onlyThis
     case thisAndFuture
-    case allInSeries
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .allInSeries: return "Alterar em todas as parcelas / ocorrências"
-        case .onlyThis: return "Somente nesta transação"
-        case .thisAndFuture: return "Da transação atual e todas no futuro"
+        case .allInSeries: return "Editar todas"
+        case .onlyThis: return "Editar somente esta"
+        case .thisAndFuture: return "Editar desta em diante"
         }
     }
 }
@@ -460,7 +460,7 @@ public enum SeriesDeleteScope: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .allInSeries: return "Remover todas"
         case .onlyThis: return "Remover somente esta"
-        case .thisAndPending: return "Remover esta e as pendentes"
+        case .thisAndPending: return "Remover desta em diante"
         }
     }
 }

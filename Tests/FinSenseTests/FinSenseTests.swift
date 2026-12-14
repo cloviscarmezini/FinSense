@@ -904,7 +904,14 @@ final class FinSenseTests: XCTestCase {
         let expCat = store.fallbackCategoryId(for: .expense)
         let refNow = BRLFormatters.shortDateFormatter.date(from: "06/11/2026")!
 
-        // 1. Parcelado (6 parcelas): testa "Remover somente esta", "Remover esta e as pendentes" e "Remover todas"
+        // 1. Parcelado (6 parcelas): testa "Remover somente esta", "Remover desta em diante" e "Remover todas"
+        XCTAssertEqual(SeriesEditScope.allInSeries.title, "Editar todas")
+        XCTAssertEqual(SeriesEditScope.onlyThis.title, "Editar somente esta")
+        XCTAssertEqual(SeriesEditScope.thisAndFuture.title, "Editar desta em diante")
+        XCTAssertEqual(SeriesDeleteScope.allInSeries.title, "Remover todas")
+        XCTAssertEqual(SeriesDeleteScope.onlyThis.title, "Remover somente esta")
+        XCTAssertEqual(SeriesDeleteScope.thisAndPending.title, "Remover desta em diante")
+
         let installments = store.createTransaction(
             name: "Curso Especialização",
             amount: 6000.0,
@@ -920,6 +927,11 @@ final class FinSenseTests: XCTestCase {
         XCTAssertEqual(installments.count, 6)
         let instGroupId = installments.first!.seriesGroupId!
 
+        // Garante que pendentes anteriores (ex: 3/6 não paga) são preservadas e pagas futuras (ex: 5/6) são removidas ao usar "Remover desta em diante" em 4/6
+        if let idx5 = store.transactions.firstIndex(where: { $0.id == installments[4].id }) {
+            store.transactions[idx5].isPaid = true
+        }
+
         // 1a. "Remover somente esta" na parcela 2/6
         let secondInst = installments[1]
         store.deleteTransaction(secondInst.id, scope: .onlyThis)
@@ -928,7 +940,7 @@ final class FinSenseTests: XCTestCase {
             .sorted { ($0.installmentIndex ?? 0) < ($1.installmentIndex ?? 0) }
         XCTAssertEqual(remainingAfterOnlyThis.map { $0.installmentIndex ?? 0 }, [1, 3, 4, 5, 6])
 
-        // 1b. "Remover esta e as pendentes" na parcela 4/6 -> remove 4, 5 e 6, mantendo 1 (paga) e 3 (anterior a 4)
+        // 1b. "Remover desta em diante" na parcela 4/6 -> remove 4, 5 (mesmo paga) e 6, mantendo 1 (paga) e 3 (pendente anterior a 4)
         let fourthInst = remainingAfterOnlyThis.first(where: { $0.installmentIndex == 4 })!
         store.deleteTransaction(fourthInst.id, scope: .thisAndPending)
         let remainingAfterThisAndPending = store.transactions

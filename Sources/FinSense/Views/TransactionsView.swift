@@ -910,7 +910,7 @@ public struct TransactionsView: View {
                     store.deleteTransaction(tx.id, scope: .onlyThis)
                     transactionPendingDeletion = nil
                 }
-                Button("Remover esta e as pendentes", role: .destructive) {
+                Button("Remover desta em diante", role: .destructive) {
                     store.deleteTransaction(tx.id, scope: .thisAndPending)
                     transactionPendingDeletion = nil
                 }
@@ -2336,17 +2336,17 @@ public struct TransactionEditorSheet: View {
             ),
             presenting: pendingSeriesUpdateTransaction
         ) { updatedTx in
-            Button("Alterar em todas as parcelas") {
+            Button("Editar todas") {
                 store.updateTransaction(updatedTx, scope: .allInSeries, preserveExplicitCreditCardInvoice: updatedTx.creditCardId != nil)
                 pendingSeriesUpdateTransaction = nil
                 dismiss()
             }
-            Button("Somente naquela transação") {
+            Button("Editar somente esta") {
                 store.updateTransaction(updatedTx, scope: .onlyThis, preserveExplicitCreditCardInvoice: updatedTx.creditCardId != nil)
                 pendingSeriesUpdateTransaction = nil
                 dismiss()
             }
-            Button("Da transação atual e todas no futuro") {
+            Button("Editar desta em diante") {
                 store.updateTransaction(updatedTx, scope: .thisAndFuture, preserveExplicitCreditCardInvoice: updatedTx.creditCardId != nil)
                 pendingSeriesUpdateTransaction = nil
                 dismiss()
