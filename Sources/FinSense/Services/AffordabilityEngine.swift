@@ -637,7 +637,8 @@ public enum AffordabilityEngine {
         }
 
         let purchaseDay = cal.component(.day, from: query.targetDate)
-        let candidates: [AffordabilityCreditCardCandidate] = store.creditCards.map { card in
+        let eligibleCards = store.creditCards.filter { !$0.isArchived }
+        let candidates: [AffordabilityCreditCardCandidate] = eligibleCards.map { card in
             let avail = toDecimal(store.availableLimit(for: card.id))
             let total = toDecimal(card.totalLimit)
             let alloc = CreditCardEngine.allocateInvoice(forPurchaseDate: query.targetDate, card: card, calendar: cal)

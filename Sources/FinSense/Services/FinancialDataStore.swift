@@ -3300,7 +3300,7 @@ public final class FinancialDataStore: ObservableObject {
         creditCardInvoices.removeAll { $0.creditCardId == cardId }
         creditCards.removeAll { $0.id == cardId }
         if selectedCreditCardIdForDetail == cardId {
-            selectedCreditCardIdForDetail = creditCards.first?.id
+            selectedCreditCardIdForDetail = creditCards.first(where: { !$0.isArchived })?.id ?? creditCards.first?.id
         }
         save()
         cloudSyncService?.recordLocalMutation(entityName: "credit_cards", entityId: cardId, operation: .delete)
@@ -3310,6 +3310,38 @@ public final class FinancialDataStore: ObservableObject {
         for txId in deletedTxIds {
             cloudSyncService?.recordLocalMutation(entityName: "financial_transactions", entityId: txId, operation: .delete)
         }
+    }
+
+    public var unarchivedCreditCards: [CreditCard] {
+        activeCreditCards.filter { !$0.isArchived }
+    }
+
+    public var archivedCreditCards: [CreditCard] {
+        activeCreditCards.filter { $0.isArchived }
+    }
+
+    public func archiveCreditCard(_ cardId: UUID) {
+        guard let idx = creditCards.firstIndex(where: { $0.id == cardId }) else { return }
+        creditCards[idx].isArchived = true
+        creditCards[idx].archivedAt = Date()
+        if selectedCreditCardIdForDetail == cardId {
+            selectedCreditCardIdForDetail = creditCards.first(where: { !$0.isArchived })?.id
+        }
+        save()
+        cloudSyncService?.recordLocalMutation(entityName: "credit_cards", entityId: cardId, operation: .update, entity: creditCards[idx])
+    }
+
+    public func unarchiveCreditCard(_ cardId: UUID) {
+        guard let idx = creditCards.firstIndex(where: { $0.id == cardId }) else { return }
+        creditCards[idx].isArchived = false
+        creditCards[idx].archivedAt = nil
+        save()
+        cloudSyncService?.recordLocalMutation(entityName: "credit_cards", entityId: cardId, operation: .update, entity: creditCards[idx])
+    }
+
+    public func creditCardDeletionImpact(_ cardId: UUID) -> (transactionCount: Int, openDebtAmount: Double) {
+        let txCount = transactions.filter { $0.creditCardId == cardId && !$0.isCreditCardInvoicePayment }.count
+        return (txCount, usedLimit(for: cardId))
     }
 
     public func creditCard(for id: UUID?) -> CreditCard? {
@@ -3371,9 +3403,9 @@ public final class FinancialDataStore: ObservableObject {
         return CreditCardEngine.exactSum(unpaidCardExpenses.map(\.amount))
     }
 
-    /// Retorna o limite disponível do cartão (`totalLimit - usedLimit`).
+    /// Retorna o limite disponível do cartão (`totalLimit - usedLimit`). Cartões arquivados retornam 0.
     public func availableLimit(for cardId: UUID) -> Double {
-        guard let card = creditCard(for: cardId) else { return 0.0 }
+        guard let card = creditCard(for: cardId), !card.isArchived else { return 0.0 }
         let totalCents = Int((card.totalLimit * 100.0).rounded())
         let usedCents = Int((usedLimit(for: cardId) * 100.0).rounded())
         return Double(totalCents - usedCents) / 100.0

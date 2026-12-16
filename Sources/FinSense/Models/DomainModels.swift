@@ -675,6 +675,8 @@ public struct CreditCard: Identifiable, Codable, Hashable, Sendable {
     public var iconSymbol: String
     public var colorHex: String
     public var lastFourDigits: String
+    public var isArchived: Bool
+    public var archivedAt: Date?
     public var createdAt: Date
 
     public init(
@@ -691,6 +693,8 @@ public struct CreditCard: Identifiable, Codable, Hashable, Sendable {
         iconSymbol: String = "creditcard.fill",
         colorHex: String = "#820AD1",
         lastFourDigits: String = "",
+        isArchived: Bool = false,
+        archivedAt: Date? = nil,
         createdAt: Date = Date()
     ) {
         let clampedClosing = min(max(closingDay, 1), 31)
@@ -708,13 +712,15 @@ public struct CreditCard: Identifiable, Codable, Hashable, Sendable {
         self.iconSymbol = iconSymbol
         self.colorHex = colorHex
         self.lastFourDigits = lastFourDigits
+        self.isArchived = isArchived
+        self.archivedAt = archivedAt
         self.createdAt = createdAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, totalLimit, closingDay, bestPurchaseDay, dueDay
         case defaultPaymentAccountId, brand, bankPresetId, customImagePath
-        case iconSymbol, colorHex, lastFourDigits, createdAt
+        case iconSymbol, colorHex, lastFourDigits, isArchived, archivedAt, createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -746,6 +752,10 @@ public struct CreditCard: Identifiable, Codable, Hashable, Sendable {
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("color_hex"))) ?? "#820AD1"
         self.lastFourDigits = (try? c.decodeIfPresent(String.self, forKey: AnyKey("lastFourDigits")))
             ?? (try? c.decodeIfPresent(String.self, forKey: AnyKey("last_four_digits"))) ?? ""
+        self.isArchived = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("isArchived")))
+            ?? (try? c.decodeIfPresent(Bool.self, forKey: AnyKey("is_archived"))) ?? false
+        self.archivedAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("archivedAt")))
+            ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("archived_at")))
         self.createdAt = (try? c.decodeIfPresent(Date.self, forKey: AnyKey("createdAt")))
             ?? (try? c.decodeIfPresent(Date.self, forKey: AnyKey("created_at"))) ?? Date()
     }

@@ -455,4 +455,76 @@ final class CreditCardTests: XCTestCase {
         XCTAssertEqual(marInv?.totalAmount ?? 0, 100, accuracy: 0.01)
         XCTAssertEqual(aprInv?.totalAmount ?? 0, 0, accuracy: 0.01)
     }
+
+    func testCreditCardSoftArchiveCascadeDeleteAndDesktopBackup() throws {
+        let (store, _) = makeIsolatedStore()
+        let bank = addBankAccount(in: store, name: "Conta", initialBalance: 10_000)
+        let card = store.addCreditCard(
+            name: "Cartão Arquivável",
+            totalLimit: 5_000,
+            closingDay: 25,
+            dueDay: 5,
+            defaultPaymentAccountId: bank.id
+        )
+        let expCat = store.categories.first(where: { $0.type == .expense })!
+
+        // Compra em 3x de R$ 300,00
+        let created = store.createExtendedTransaction(
+            name: "Compra Arquivada",
+            amount: 300,
+            date: makeDate(2026, 12, 10),
+            type: .expense,
+            isPaid: true,
+            categoryId: expCat.id,
+            accountId: bank.id,
+            recurrenceMode: .installment,
+            installmentsOrMonthsCount: 3,
+            creditCardId: card.id
+        )
+        XCTAssertEqual(created.count, 3)
+
+        // Arquivar cartão
+        store.archiveCreditCard(card.id)
+        XCTAssertTrue(store.creditCard(for: card.id)?.isArchived == true)
+        XCTAssertNotNil(store.creditCard(for: card.id)?.archivedAt)
+        XCTAssertEqual(store.availableLimit(for: card.id), 0, accuracy: 0.01)
+        XCTAssertEqual(store.usedLimit(for: card.id), 300, accuracy: 0.01)
+        XCTAssertTrue(store.unarchivedCreditCards.isEmpty)
+        XCTAssertEqual(store.archivedCreditCards.count, 1)
+
+        // Backup Desktop Export + Import preservando estado arquivado
+        let archive = try XCTUnwrap(store.exportFullDatabaseArchive(compress: false))
+        let (importedStore, _) = makeIsolatedStore()
+        importedStore.resetSelectedData(Set(ResetDataTarget.allCases))
+        let pkg = try importedStore.prepareDatabaseImportPackage(from: archive)
+        _ = importedStore.executeSelectiveDatabaseImportSync(package: pkg, selectedTargets: Set(ExportDataTarget.allCases))
+        XCTAssertTrue(importedStore.creditCard(for: card.id)?.isArchived == true)
+        XCTAssertNotNil(importedStore.creditCard(for: card.id)?.archivedAt)
+
+        // Retrocompatibilidade com JSON legado sem isArchived / archivedAt
+        let legacyJSON = """
+        {
+          "id": "\(UUID().uuidString)",
+          "name": "Cartão Legado",
+          "totalLimit": 2000,
+          "closingDay": 15,
+          "dueDay": 25
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(CreditCard.self, from: legacyJSON)
+        XCTAssertFalse(decodedLegacy.isArchived)
+        XCTAssertNil(decodedLegacy.archivedAt)
+
+        // Desarquivar restaura limite disponível
+        store.unarchiveCreditCard(card.id)
+        XCTAssertFalse(store.creditCard(for: card.id)?.isArchived ?? true)
+        XCTAssertNil(store.creditCard(for: card.id)?.archivedAt)
+        XCTAssertEqual(store.availableLimit(for: card.id), 4_700, accuracy: 0.01)
+
+        // Exclusão em cascata remove cartão, todas as transações e faturas vinculadas
+        store.deleteCreditCard(card.id)
+        XCTAssertTrue(store.creditCards.isEmpty)
+        XCTAssertTrue(store.creditCardInvoices.filter { $0.creditCardId == card.id }.isEmpty)
+        XCTAssertTrue(store.transactions.filter { $0.creditCardId == card.id }.isEmpty)
+    }
 }

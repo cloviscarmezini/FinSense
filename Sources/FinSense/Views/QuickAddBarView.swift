@@ -97,7 +97,7 @@ public struct QuickAddBarView: View {
                         }
                         .frame(maxWidth: 165)
 
-                        if d.type == .expense && !store.creditCards.isEmpty {
+                        if d.type == .expense && !store.unarchivedCreditCards.isEmpty {
                             Picker("Destino", selection: Binding(
                                 get: { selectedCreditCardId.map { "card:\($0.uuidString)" } ?? selectedAccountId.map { "acc:\($0.uuidString)" } ?? "" },
                                 set: { val in
@@ -113,7 +113,7 @@ public struct QuickAddBarView: View {
                                 ForEach(store.accounts) { acc in
                                     Text("🏦 \(acc.name)").tag("acc:\(acc.id.uuidString)")
                                 }
-                                ForEach(store.creditCards) { card in
+                                ForEach(store.unarchivedCreditCards) { card in
                                     Text("💳 \(card.name)").tag("card:\(card.id.uuidString)")
                                 }
                             }
